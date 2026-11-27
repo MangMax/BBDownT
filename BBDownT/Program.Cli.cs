@@ -371,4 +371,30 @@ partial class Program
         }
     }
 
+    private static async Task DoWorkAsync(MyOption myOption)
+    {
+        try
+        {
+            await ExecuteWorkAsync(myOption);
+        }
+        catch (Exception e)
+        {
+            PrintFailure(e);
+            Thread.Sleep(1);
+            Environment.Exit(1);
+        }
+    }
+
+    internal static string PrintFailure(Exception e, string? header = null)
+    {
+        var description = ErrorText.Describe(e);
+        Console.BackgroundColor = ConsoleColor.Red;
+        Console.ForegroundColor = ConsoleColor.White;
+        if (header is not null) Console.WriteLine(header);
+        Console.Write($"{(Config.DEBUG_LOG ? RedactSensitiveText(e.ToString()) : description)}{Environment.NewLine}");
+        if (ErrorText.SuggestsUpdate(e)) Console.Write("请尝试升级到最新版本后重试!");
+        Console.ResetColor();
+        Console.WriteLine();
+        return description;
+    }
 }

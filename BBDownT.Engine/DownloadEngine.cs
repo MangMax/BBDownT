@@ -64,6 +64,13 @@ public sealed class DownloadEngine(string stateDirectory)
                 ForceHttp = false,
                 CancellationToken = cancellationToken
             };
+            if (request.RequiredQuality is { } quality)
+            {
+                var suffix = $" [q{quality} <videoCodecs>]";
+                option.FilePattern = Program.SinglePageDefaultSavePath + suffix;
+                option.MultiFilePattern = Program.MultiPageDefaultSavePath + suffix;
+            }
+
             await Program.ExecuteWorkAsync(option, task).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(1);
