@@ -1,8 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>library</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="BBDownT" />
+    <InternalsVisibleTo Include="BBDownT.Engine" />
     <InternalsVisibleTo Include="BBDownT.Tests" />
   </ItemGroup>
 

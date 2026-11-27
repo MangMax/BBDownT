@@ -1,3 +1,4 @@
+using System.Threading;
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -29,8 +30,9 @@ static partial class BBDownTMuxer
         return OutputPathPolicy.ResolveArtifact(path, restrictedOutputRoot, isLink);
     }
 
-    private static int RunExe(string app, IEnumerable<string> args)
+    private static int RunExe(string app, IEnumerable<string> args, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         using Process p = new();
         p.StartInfo.FileName = app;
         foreach (var arg in args)
@@ -40,7 +42,7 @@ static partial class BBDownTMuxer
         p.StartInfo.UseShellExecute = false;
         p.StartInfo.RedirectStandardInput = true;
         p.StartInfo.RedirectStandardError = true;
-        p.StartInfo.CreateNoWindow = false;
+        p.StartInfo.CreateNoWindow = true;
         p.ErrorDataReceived += (_, output) =>
         {
             if (!string.IsNullOrWhiteSpace(output.Data))
@@ -50,7 +52,21 @@ static partial class BBDownTMuxer
         p.Start();
         p.StandardInput.Close();
         p.BeginErrorReadLine();
-        p.WaitForExit();
+        using (cancellationToken.Register(() =>
+        {
+            try
+            {
+                p.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException) when (p.HasExited)
+            {
+            }
+        }))
+        {
+            p.WaitForExit();
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
         return p.ExitCode;
     }
 
@@ -155,7 +171,7 @@ static partial class BBDownTMuxer
     private static string OneLine(string value)
         => value.ReplaceLineEndings(" ");
 
-    public static int MuxAV(bool useMp4box, string videoPath, string audioPath, List<AudioMaterial> audioMaterial, string outPath, string desc = "", string title = "", string author = "", string episodeId = "", string pic = "", string lang = "", List<Subtitle>? subs = null, bool audioOnly = false, bool videoOnly = false, List<ViewPoint>? points = null, long pubTime = 0, bool simplyMux = false, bool isHevc = false, string? restrictedOutputRoot = null)
+    public static int MuxAV(bool useMp4box, string videoPath, string audioPath, List<AudioMaterial> audioMaterial, string outPath, string desc = "", string title = "", string author = "", string episodeId = "", string pic = "", string lang = "", List<Subtitle>? subs = null, bool audioOnly = false, bool videoOnly = false, List<ViewPoint>? points = null, long pubTime = 0, bool simplyMux = false, bool isHevc = false, string? restrictedOutputRoot = null, CancellationToken cancellationToken = default)
     {
         outPath = OutputPathPolicy.ResolveArtifact(outPath, restrictedOutputRoot);
         if (audioOnly && audioPath != "")
@@ -177,7 +193,7 @@ static partial class BBDownTMuxer
 
             var args = FFmpegArgs(videoPath, audioPath, audioMaterial, outPath, desc, title, author, episodeId, pic, lang, subs, audioOnly, videoOnly, chapterFile, pubTime, simplyMux, isHevc);
             LogDebug("ffmpeg命令: {0}", FormatCommandForLog(args));
-            return RunExe(FFMPEG, args);
+            return RunExe(FFMPEG, args, cancellationToken);
         }
         finally
         {

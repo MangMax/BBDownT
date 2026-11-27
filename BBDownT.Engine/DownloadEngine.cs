@@ -1,0 +1,79 @@
+using BBDownT.Core;
+
+namespace BBDownT;
+
+public sealed record DownloadRequest(string Url, string OutputDirectory, string FFmpegPath)
+{
+    public string UserAgent { get; init; } = "";
+    public string Cookie { get; init; } = "";
+    public string AccessToken { get; init; } = "";
+    public string? Encoding { get; init; }
+    public string? RequiredQuality { get; init; }
+    public string? Pages { get; init; }
+    public DownloadKind Kind { get; init; }
+    public bool IncludeDanmaku { get; init; }
+    public bool SkipAiSubtitles { get; init; } = true;
+}
+
+public enum DownloadKind
+{
+    Video,
+    Audio,
+    Cover,
+    Danmaku,
+    Subtitles
+}
+
+public sealed class DownloadEngine(string stateDirectory)
+{
+    private static readonly SemaphoreSlim Gate = new(1);
+    private readonly OutputOwnership outputOwnership = new(Path.Combine(stateDirectory, OutputOwnership.FileName));
+
+    public async Task<IReadOnlyList<string>> DownloadAsync(
+        DownloadRequest request, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            Directory.CreateDirectory(stateDirectory);
+            var task = new DownloadTask("", request.Url, DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            {
+                ProgressReporter = progress
+            };
+            var option = new MyOption
+            {
+                Url = request.Url,
+                WorkDir = request.OutputDirectory,
+                FFmpegPath = Path.GetFullPath(request.FFmpegPath),
+                UseAppApi = true,
+                Cookie = request.Cookie,
+                AccessToken = request.AccessToken,
+                UserAgent = request.UserAgent,
+                UseHostCredentials = true,
+                OutputOwnership = outputOwnership,
+                EncodingPriority = request.Encoding,
+                RequiredQuality = request.RequiredQuality,
+                SelectPage = request.Pages ?? "",
+                SelectPageSpecified = request.Pages is not null,
+                DownloadDanmaku = request.IncludeDanmaku,
+                SkipAi = request.SkipAiSubtitles,
+                AudioOnly = request.Kind == DownloadKind.Audio,
+                CoverOnly = request.Kind == DownloadKind.Cover,
+                DanmakuOnly = request.Kind == DownloadKind.Danmaku,
+                SubOnly = request.Kind == DownloadKind.Subtitles,
+                ForceHttp = false,
+                CancellationToken = cancellationToken
+            };
+            await Program.ExecuteWorkAsync(option, task).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report(1);
+            return task.SavePaths.AsReadOnly();
+        }
+        finally
+        {
+            Config.COOKIE = "";
+            Config.TOKEN = "";
+            Gate.Release();
+        }
+    }
+}

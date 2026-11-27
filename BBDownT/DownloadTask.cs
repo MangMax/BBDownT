@@ -60,12 +60,15 @@ public sealed class DownloadTask
         }
     }
 
+    internal IProgress<double>? ProgressReporter { get; set; }
+
     internal void ReportProgress(double progress)
     {
         lock (stateLock)
         {
             Progress = ProgressBar.NormalizeProgress(progress);
         }
+        ProgressReporter?.Report(Progress);
     }
 
     internal void ReportDownloadedBytes(long bytes, double bytesPerSecond)

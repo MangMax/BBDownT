@@ -62,7 +62,7 @@ internal static class SpaceBatchDownload
         // Read and validate the complete file before any media request. Do not
         // fall back to an in-memory list when export/read/validation fails.
         var urls = ParseUrls(await File.ReadAllLinesAsync(path));
-        var workDir = Path.GetFullPath(Environment.CurrentDirectory);
+        var workDir = string.IsNullOrEmpty(option.WorkDir) ? Environment.CurrentDirectory : option.WorkDir;
         var wait = delay ?? (milliseconds => Task.Delay(milliseconds));
         var failed = 0;
         for (var index = 0; index < urls.Count; index++)

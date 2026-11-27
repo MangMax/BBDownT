@@ -172,12 +172,12 @@ public class SpaceBatchDownloadTests
         parent.SelectPage = "2";
         parent.SelectPageSpecified = true;
         parent.EncodingPriorityFirst = true;
-        parent.WorkDir = "relative-original-directory";
+        var outputDirectory = Path.Combine(Path.GetTempPath(), "separate-download-directory");
+        parent.WorkDir = outputDirectory;
         parent.UseTvApi = true;
         parent.Aria2cArgs = "normalized-proxy";
         parent.Aria2cProxy = "legacy-proxy";
         parent.AddDfnSubfix = true;
-        var outputDirectory = Path.GetFullPath(Environment.CurrentDirectory);
         try
         {
             await File.WriteAllLinesAsync(path, [Url(1), Url(2)]);
@@ -199,7 +199,7 @@ public class SpaceBatchDownloadTests
             Assert.True(parent.DownloadAll);
             Assert.True(parent.UseTvApi);
             Assert.Equal("2", parent.SelectPage);
-            Assert.Equal("relative-original-directory", parent.WorkDir);
+            Assert.Equal(outputDirectory, parent.WorkDir);
         }
         finally { File.Delete(path); }
     }

@@ -13,6 +13,7 @@ partial class Program
         Func<MyOption, Task<PreparedVideoDownload>>? prepare = null,
         Func<string, Task<string>>? resolveShortLink = null)
     {
+        option.CancellationToken.ThrowIfCancellationRequested();
         ThrowIfInvalid(option);
         if (BBDownTUtil.IsShortLinkUri(option.Url))
         {
@@ -41,6 +42,7 @@ partial class Program
 
         if (option.DownloadAll)
             throw new InvalidOperationException("该输入未解析为UP主投稿清单，无法执行 --download-all");
+        option.CancellationToken.ThrowIfCancellationRequested();
         await prepared.Download(relatedTask);
     }
 

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../BBDownT.Core/BBDownT.Core.csproj" />
+    <Compile Include="../BBDownT/**/*.cs"
+             Exclude="../BBDownT/bin/**;../BBDownT/obj/**;../BBDownT/Program.Cli.cs;../BBDownT/CommandLineInvoker.cs;../BBDownT/CommandLineOptionOrder.cs;../BBDownT/BBDownTConfigParser.cs;../BBDownT/BBDownTApiServer.cs;../BBDownT/BBDownTServerOptions.cs;../BBDownT/ApiJson.cs;../BBDownT/DownloadTaskStore.cs;../BBDownT/BBDownTSelfUpdater.cs;../BBDownT/BBDownTUtil.Update.cs;../BBDownT/LegacyLocalFileMigration.cs;../BBDownT/BBDownTLoginUtil.cs;../BBDownT/BBDownTIntlLoginUtil.cs;../BBDownT/IntlLoginClient.cs" />
+  </ItemGroup>
+</Project>

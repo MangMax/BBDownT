@@ -226,7 +226,7 @@ internal partial class Program
     }
 
     internal static DownloadConfig ArtifactDownloadConfig(MyOption option, DownloadTask? relatedTask = null)
-        => new() { RestrictedOutputRoot = option.RestrictedOutputRoot, RelatedTask = relatedTask };
+        => new() { RestrictedOutputRoot = option.RestrictedOutputRoot, RelatedTask = relatedTask, CancellationToken = option.CancellationToken };
 
     internal static async Task DownloadCoverForMuxAsync(MyOption option, string url, string path,
         Func<string, string, DownloadConfig, Task>? download = null)
@@ -268,7 +268,7 @@ internal partial class Program
     /// 设置用户输入的自定义工作目录
     /// </summary>
     /// <param name="myOption"></param>
-    private static void ChangeWorkingDir(MyOption myOption)
+    private static void PrepareOutputDirectory(MyOption myOption)
     {
         if (!string.IsNullOrEmpty(myOption.WorkDir))
         {
@@ -280,9 +280,7 @@ internal partial class Program
             {
                 Directory.CreateDirectory(dir);
             }
-            //设置工作目录
-            Environment.CurrentDirectory = dir;
-            LogDebug("切换工作目录至：{0}", dir);
+            myOption.WorkDir = dir;
         }
     }
 

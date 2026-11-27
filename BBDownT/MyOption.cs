@@ -1,3 +1,5 @@
+using System.Threading;
+
 ﻿namespace BBDownT;
 
 internal class MyOption
@@ -54,6 +56,10 @@ internal class MyOption
     public string Cookie { get; set; } = "";
     public string AccessToken { get; set; } = "";
     public string Aria2cArgs { get; set; } = "";
+    internal string? RequiredQuality { get; set; }
+    internal bool UseHostCredentials { get; set; }
+    internal CancellationToken CancellationToken { get; set; }
+    internal OutputOwnership OutputOwnership { get; set; } = OutputOwnership.Default;
     public string WorkDir { get; set; } = "";
     // Server-owned boundary, excluded from JSON and preserved by batch clones.
     internal string? RestrictedOutputRoot { get; set; }

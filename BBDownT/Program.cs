@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.CommandLine;
-using System.CommandLine.Parsing;
 using System.IO;
 using System.Net;
 using System.Threading;
@@ -16,8 +14,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using BBDownT.Core;
 using BBDownT.Core.Util;
-using System.CommandLine.Builder;
-using System.CommandLine.Invocation;
 using BBDownT.Core.Entity;
 using System.Globalization;
 using AudioMaterial = BBDownT.Core.Entity.Entity.AudioMaterial;
@@ -49,351 +45,6 @@ partial class Program
         return ts.ToString();
     }
 
-    private static void Console_CancelKeyPress(object? sender, ConsoleCancelEventArgs e)
-    {
-        LogWarn("Force Exit...");
-        try
-        {
-            Console.ResetColor();
-            Console.CursorVisible = true;
-            if (!OperatingSystem.IsWindows())
-                System.Diagnostics.Process.Start("stty", "echo");
-        }
-        catch { }
-        Environment.Exit(130);
-    }
-
-    public static Task<int> Main(params string[] args)
-    {
-        if (args is not ["--update"])
-        {
-            Console.CancelKeyPress += Console_CancelKeyPress;
-        }
-        return InvokeCommandLineAsync(
-            args,
-            RunApp,
-            () => LegacyLocalFileMigration.Run(APP_DIR),
-            BBDownTSelfUpdater.RunAsync,
-            BBDownTIntlLoginUtil.RunAsync);
-    }
-
-    internal static async Task<int> InvokeCommandLineAsync(
-        string[] args,
-        Func<MyOption, Task> runApp,
-        Func<int> migrate,
-        Func<Task<int>>? update = null,
-        Func<bool, Task<int>>? loginIntl = null,
-        Func<Task<int>>? login = null,
-        Func<Task<int>>? loginTv = null)
-    {
-        var rootCommand = CommandLineInvoker.GetRootCommand(runApp);
-        var updateOption = new Option<bool>("--update", "将独立可执行程序更新到最新版本（测试版可更新到同版本号的后续测试版）；需单独使用")
-        {
-            Arity = ArgumentArity.Zero
-        };
-        const string updateUsageError = "--update需要单独使用，不能与视频地址或其他参数一起传入";
-        updateOption.AddValidator(result =>
-        {
-            if (!result.IsImplicit) result.ErrorMessage = updateUsageError;
-        });
-        rootCommand.AddOption(updateOption);
-        var migrateOption = new Option<bool>("--migrate", "手动迁移程序目录中的旧版BBDown配置、登录文件和下载记录")
-        {
-            Arity = ArgumentArity.Zero
-        };
-        const string migrationUsageError = "--migrate需要单独使用，不能与视频地址或其他参数一起传入";
-        migrateOption.AddValidator(result =>
-        {
-            if (!result.IsImplicit) result.ErrorMessage = migrationUsageError;
-        });
-        rootCommand.AddOption(migrateOption);
-        Command loginCommand = new(
-            "login",
-            "通过APP扫描二维码以登录您的WEB账号");
-        rootCommand.AddCommand(loginCommand);
-        Command loginTVCommand = new(
-            "logintv",
-            "通过APP扫描二维码以登录您的TV账号");
-        rootCommand.AddCommand(loginTVCommand);
-        var loginIntlCommand = new Command("loginintl", "登录国际站 BiliBili（Bstation），默认使用国际版 App 扫码");
-        var importIntlCookie = new Option<bool>(["--cookie", "--import-cookie"], "手动输入并保存国际站 Cookie（输入不回显）")
-        {
-            Arity = ArgumentArity.Zero
-        };
-        loginIntlCommand.AddOption(importIntlCookie);
-        loginIntlCommand.SetHandler(async context =>
-        {
-            context.ExitCode = await (loginIntl ?? BBDownTIntlLoginUtil.RunAsync)(context.ParseResult.GetValueForOption(importIntlCookie));
-        });
-        rootCommand.AddCommand(loginIntlCommand);
-        var serverUrlOpt = new Option<string>(
-            ["--listen", "-l"],
-            description: "服务器监听url");
-        var serverTokenOpt = new Option<string>(
-            ["--api-token"],
-            description: "服务器API鉴权Token，监听非本机地址且未配置时会自动生成");
-        var serverAllowAria2cArgsOpt = new Option<bool>(
-            ["--server-allow-aria2c-args"],
-            description: "允许服务器任务传入aria2c附加参数");
-        var serverAllowCustomOutputOpt = new Option<bool>(
-            ["--server-allow-custom-output"],
-            description: "允许服务器任务自定义工作目录和绝对/上级输出路径");
-        var serverAllowCustomNetworkHostsOpt = new Option<bool>(
-            ["--server-allow-custom-network-hosts"],
-            description: "允许服务器任务自定义解析和下载相关Host");
-        var serverAllowPrivateCallbacksOpt = new Option<bool>(
-            ["--server-allow-private-callbacks"],
-            description: "允许服务器任务回调内网或本机地址");
-        var serverDownloadRootOpt = new Option<string>(
-            ["--server-download-root"],
-            description: "服务器下载根目录，默认使用当前工作目录");
-        var serverMaxQueueOpt = new Option<int>(
-            ["--server-max-queue"],
-            description: "服务器任务队列最大长度，默认100");
-        var serverMaxFinishedOpt = new Option<int>(
-            ["--server-max-finished"],
-            description: "服务器最多保留的已完成任务数，默认1000");
-        var serverFinishedRetentionHoursOpt = new Option<int>(
-            ["--server-finished-retention-hours"],
-            description: "服务器已完成任务保留小时数，默认24");
-        var allowInsecureTlsOpt = new Option<bool>(
-            ["--allow-insecure-tls"],
-            description: "允许忽略TLS证书错误");
-        var cookieAllowedDomainsOpt = new Option<string>(
-            ["--cookie-allowed-domains"],
-            description: "允许携带Cookie的域名列表，用逗号分隔");
-        var maxGrpcMessageMbOpt = new Option<int>(
-            ["--max-grpc-message-mb"],
-            description: "gRPC响应最大解压大小(MiB)，默认64");
-        rootCommand.AddGlobalOption(serverTokenOpt);
-        Command runAsServerCommand = new(
-                "serve",
-                "以服务器模式运行")
-            { serverUrlOpt, serverAllowAria2cArgsOpt, serverAllowCustomOutputOpt, serverAllowCustomNetworkHostsOpt, serverAllowPrivateCallbacksOpt, serverDownloadRootOpt, serverMaxQueueOpt, serverMaxFinishedOpt, serverFinishedRetentionHoursOpt, allowInsecureTlsOpt, cookieAllowedDomainsOpt, maxGrpcMessageMbOpt };
-        runAsServerCommand.SetHandler(context => StartServer(
-            context.ParseResult.GetValueForOption(serverUrlOpt),
-            context.ParseResult.GetValueForOption(serverTokenOpt),
-            context.ParseResult.GetValueForOption(serverAllowAria2cArgsOpt),
-            context.ParseResult.GetValueForOption(serverAllowCustomOutputOpt),
-            context.ParseResult.GetValueForOption(serverAllowCustomNetworkHostsOpt),
-            context.ParseResult.GetValueForOption(serverAllowPrivateCallbacksOpt),
-            context.ParseResult.GetValueForOption(serverDownloadRootOpt),
-            context.ParseResult.GetValueForOption(serverMaxQueueOpt),
-            context.ParseResult.GetValueForOption(serverMaxFinishedOpt),
-            context.ParseResult.GetValueForOption(serverFinishedRetentionHoursOpt),
-            context.ParseResult.GetValueForOption(allowInsecureTlsOpt),
-            context.ParseResult.GetValueForOption(cookieAllowedDomainsOpt),
-            context.ParseResult.GetValueForOption(maxGrpcMessageMbOpt),
-            context.ParseResult.GetValueForOption(CommandLineInvoker.Debug)));
-        rootCommand.AddCommand(runAsServerCommand);
-        rootCommand.Description = "BBDownT是一个免费且便捷高效的哔哩哔哩下载/解析软件.";
-        rootCommand.TreatUnmatchedTokensAsErrors = true;
-
-        //WEB登录
-        loginCommand.SetHandler(async context =>
-        {
-            context.ExitCode = await (login ?? BBDownTLoginUtil.LoginWEB)();
-        });
-
-        //TV登录
-        loginTVCommand.SetHandler(async context =>
-        {
-            context.ExitCode = await (loginTv ?? BBDownTLoginUtil.LoginTV)();
-        });
-
-        var parser = new CommandLineBuilder(rootCommand)
-            .UseDefaults()
-            .EnablePosixBundling(false)
-            .UseExceptionHandler((ex, context) =>
-            {
-                LogError(Config.DEBUG_LOG ? RedactSensitiveText(ex.ToString()) : ErrorText.Describe(ex));
-                try { Console.CursorVisible = true; } catch { }
-                Thread.Sleep(3000);
-                Environment.Exit(1);
-            }, 1)
-            .Build();
-
-        // Let the built-in version middleware run before required-URL checks.
-        // A standalone version query must not migrate or load user files.
-        if (args.Length == 1 && args[0] == "--version")
-        {
-            return await parser.InvokeAsync(args);
-        }
-
-        if (args.Any(arg => arg == "-update"))
-        {
-            Console.Error.WriteLine("无法识别选项 '-update'，请使用 '--update'");
-            return 1;
-        }
-
-        if (args.Length == 1 && args[0] == "--update")
-        {
-            if (update is null)
-            {
-                Console.Error.WriteLine("当前命令入口未配置更新程序");
-                return 1;
-            }
-            return await update();
-        }
-
-        if (args.Length == 1 && args[0] == "--migrate")
-        {
-            return migrate();
-        }
-
-        var newArgsList = new List<string>();
-        var commandLineResult = rootCommand.Parse(args);
-
-        if (commandLineResult.FindResultFor(updateOption) is { IsImplicit: false })
-        {
-            Console.Error.WriteLine(updateUsageError);
-            return 1;
-        }
-
-        if (commandLineResult.FindResultFor(migrateOption) is { IsImplicit: false })
-        {
-            Console.Error.WriteLine(migrationUsageError);
-            return 1;
-        }
-
-        //显式抛出异常
-        if (commandLineResult.Errors.Any())
-        {
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.Error.WriteLine(RedactSensitiveText(CommandLineLogSanitizer.SanitizeText(commandLineResult.Errors.First().Message)));
-            Console.ResetColor();
-            Console.Error.WriteLine($"请使用 BBDownT --help 查看帮助");
-            return 1;
-        }
-
-        Config.DEBUG_LOG = commandLineResult.GetValueForOption(CommandLineInvoker.Debug);
-
-        if (commandLineResult.CommandResult.Command.Name == "loginintl")
-        {
-            if (!args.Any(argument => argument is "--help" or "-h" or "-?"))
-                return await parser.InvokeAsync(args);
-            var parentSymbols = rootCommand.Arguments.Cast<Symbol>().Concat(rootCommand.Options)
-                .Where(symbol => symbol.Name is not "help" and not "debug")
-                .Select(symbol => (Symbol: symbol, WasHidden: symbol.IsHidden)).ToArray();
-            try
-            {
-                foreach (var state in parentSymbols) state.Symbol.IsHidden = true;
-                return await parser.InvokeAsync(args);
-            }
-            finally
-            {
-                foreach (var state in parentSymbols) state.Symbol.IsHidden = state.WasHidden;
-            }
-        }
-
-        if (commandLineResult.CommandResult.Command != rootCommand)
-        {
-            // 服务器模式需要完整的arg列表
-            if (commandLineResult.CommandResult.Command.Name.ToLower() == "serve")
-            {
-                newArgsList.AddRange(args);
-                if (!BBDownTConfigParser.HandleConfig(newArgsList, rootCommand, "serve"))
-                {
-                    return 1;
-                }
-                return await parser.InvokeAsync(newArgsList.ToArray());
-            }
-            newArgsList.Add(commandLineResult.CommandResult.Command.Name);
-            return await parser.InvokeAsync(newArgsList.ToArray());
-        }
-
-        foreach (var a in commandLineResult.CommandResult.Children.OfType<ArgumentResult>())
-        {
-            newArgsList.Add(a.Tokens[0].Value);
-        }
-        foreach (var o in CommandLineOptionOrder.ByAppearance(
-            commandLineResult.CommandResult.Children.OfType<OptionResult>(),
-            args))
-        {
-            newArgsList.AddRange(CommandLineOptionOrder.Arguments(o));
-        }
-
-        Console.BackgroundColor = ConsoleColor.DarkBlue;
-        Console.ForegroundColor = ConsoleColor.White;
-        var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version!;
-        var version = BBDownTSelfUpdater.CurrentVersion()?.ToString() ?? $"{ver.Major}.{ver.Minor}.{ver.Build}";
-        Console.Write($"BBDownT version {version}, Bilibili Downloader.\r\n");
-        Console.ResetColor();
-        Console.Write("遇到问题请首先到以下地址查阅有无相关信息：\r\nhttps://github.com/LOVAHE/BBDownT/issues\r\n");
-        Console.WriteLine();
-
-        //处理配置文件
-        if (!BBDownTConfigParser.HandleConfig(newArgsList, rootCommand))
-        {
-            return 1;
-        }
-
-        return await parser.InvokeAsync(newArgsList.ToArray());
-    }
-
-    private static Task RunApp(MyOption myOption)
-    {
-        //检测更新
-        _ = CheckUpdateAsync();
-        return DoWorkAsync(myOption);
-    }
-
-    private static void StartServer(
-        string? listenUrl,
-        string? apiToken,
-        bool allowAria2cArgs,
-        bool allowCustomOutput,
-        bool allowCustomNetworkHosts,
-        bool allowPrivateCallbacks,
-        string? downloadRoot,
-        int maxQueueLength,
-        int maxFinishedTasks,
-        int finishedRetentionHours,
-        bool allowInsecureTls,
-        string? cookieAllowedDomains,
-        int maxGrpcMessageMb,
-        bool debug)
-    {
-        Config.DEBUG_LOG = ServerDebug = debug;
-        var defaultListenUrl = "http://127.0.0.1:23333";
-        var actualListenUrl = string.IsNullOrEmpty(listenUrl) ? defaultListenUrl : listenUrl;
-        ApplyServeSecurityOptions(allowInsecureTls, cookieAllowedDomains, maxGrpcMessageMb);
-        var defaults = new BBDownTServerOptions();
-        var serverOptions = defaults with
-        {
-            AllowAria2cArgs = allowAria2cArgs,
-            AllowCustomOutput = allowCustomOutput,
-            AllowCustomNetworkHosts = allowCustomNetworkHosts,
-            AllowPrivateCallbacks = allowPrivateCallbacks,
-            DownloadRoot = string.IsNullOrWhiteSpace(downloadRoot) ? defaults.DownloadRoot : downloadRoot,
-            MaxQueueLength = maxQueueLength > 0 ? maxQueueLength : defaults.MaxQueueLength,
-            MaxFinishedTasks = maxFinishedTasks > 0 ? maxFinishedTasks : defaults.MaxFinishedTasks,
-            FinishedTaskRetentionSeconds = finishedRetentionHours > 0
-                ? finishedRetentionHours * 60L * 60L
-                : defaults.FinishedTaskRetentionSeconds
-        };
-        //检测更新
-        _ = CheckUpdateAsync();
-        var server = new BBDownTApiServer(serverOptions);
-        server.SetUpServer();
-        server.Run(actualListenUrl, apiToken);
-    }
-
-    private static void ApplyServeSecurityOptions(bool allowInsecureTls, string? cookieAllowedDomains, int maxGrpcMessageMb)
-    {
-        Config.ALLOW_INSECURE_TLS = allowInsecureTls;
-        if (!string.IsNullOrWhiteSpace(cookieAllowedDomains))
-        {
-            Config.COOKIE_ALLOWED_DOMAINS = cookieAllowedDomains
-                .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .ToArray();
-        }
-        if (maxGrpcMessageMb > 0)
-        {
-            Config.MAX_GRPC_MESSAGE_BYTES = checked(maxGrpcMessageMb * 1024 * 1024);
-        }
-    }
-
     internal static bool ServerDebug { get; set; }
 
     public static (Dictionary<string, byte> encodingPriority, Dictionary<string, int> dfnPriority, string? firstEncoding,
@@ -410,7 +61,7 @@ partial class Program
         FindBinaries(myOption);
 
         //切换工作目录
-        ChangeWorkingDir(myOption);
+        PrepareOutputDirectory(myOption);
 
         //解析优先级
         var encodingPriority = ParseEncodingPriority(myOption, out var firstEncoding);
@@ -473,9 +124,12 @@ partial class Program
         Action<string>? onAidResolved = null)
     {
         // 加载认证信息
-        string? webCookieFilePath = LoadCredentials(myOption);
-        if (!myOption.UseIntlApi)
-            await BBDownTCookieRefreshUtil.TryRefreshCookieAsync(webCookieFilePath);
+        if (!myOption.UseHostCredentials)
+        {
+            var webCookieFilePath = LoadCredentials(myOption);
+            if (!myOption.UseIntlApi)
+                await BBDownTCookieRefreshUtil.TryRefreshCookieAsync(webCookieFilePath);
+        }
 
         // 检测是否登录了账号
         if (myOption is { UseIntlApi: false, UseTvApi: false } && Config.AREA == "")
@@ -508,7 +162,8 @@ partial class Program
         {
             vInfo = fetcher is BBDownT.Core.Fetcher.SpaceVideoFetcher
                 ? await BBDownT.Core.Fetcher.SpaceVideoFetcher.FetchAsync(aidOri, url => HTTPUtil.GetWebSourceAsync(url),
-                    (path, content) => WriteSpaceExportAsync(path, content, myOption.RestrictedOutputRoot))
+                    (path, content) => WriteSpaceExportAsync(path, content, myOption.RestrictedOutputRoot),
+                    string.IsNullOrEmpty(myOption.WorkDir) ? null : myOption.WorkDir)
                 : await fetcher.FetchAsync(aidOri);
         }
         catch (BilibiliApiException e) when (!myOption.UseIntlApi && aidOri.StartsWith("ep:", StringComparison.Ordinal)
@@ -611,12 +266,12 @@ partial class Program
             await runner.RunAsync(plan.Pages, useAidArchive && ReadsMediaArchive(myOption), delay,
                 page => DownloadPageAsync(page, myOption, vInfo, plan.Pages, plan.IsMultiPage, encodingPriority, dfnPriority, firstEncoding,
                     downloadDanmaku, downloadDanmakuFormats, plan.SavePathFormat, fetchedAid, apiType, relatedTask, subtitleSession),
-                vInfo.PagesInfo, archiveVariant: GetArchiveVariant(myOption));
+                vInfo.PagesInfo, myOption.CancellationToken, archiveVariant: GetArchiveVariant(myOption));
         }
         finally
         {
             if (NeedsMuxer(myOption) && !myOption.SkipCover)
-                DeleteLeftoverCovers(plan.Pages, myOption.RestrictedOutputRoot);
+                DeleteLeftoverCovers(plan.Pages, myOption.RestrictedOutputRoot, myOption.WorkDir);
         }
     }
 
@@ -632,15 +287,16 @@ partial class Program
     internal static bool IsLastPageUsingDownloadDirectory(IEnumerable<Page> selectedPages, Page page)
         => !selectedPages.SkipWhile(other => other != page).Skip(1).Any(other => other.DownloadId == page.DownloadId);
 
-    internal static void DeleteLeftoverCovers(IEnumerable<Page> pages, string? restrictedOutputRoot)
+    internal static void DeleteLeftoverCovers(IEnumerable<Page> pages, string? restrictedOutputRoot, string? workDir = null)
     {
         foreach (var id in pages.Select(page => page.DownloadId).Distinct())
         {
             try
             {
-                if (!Directory.Exists(id)) continue;
-                File.Delete(OutputPathPolicy.ResolveArtifact($"{id}/{id}.jpg", restrictedOutputRoot));
-                DeleteEmptyDownloadDirectory(id);
+                var directory = OutputPathPolicy.InWorkDirectory(id, workDir);
+                if (!Directory.Exists(directory)) continue;
+                File.Delete(OutputPathPolicy.ResolveArtifact(Path.Combine(directory, $"{id}.jpg"), restrictedOutputRoot));
+                DeleteEmptyDownloadDirectory(directory);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
@@ -665,6 +321,9 @@ partial class Program
         TimeSpan retryDelay;
         var progressiveSelection = new ProgressiveStreamSelection();
         var requestedAudioLanguage = AudioLanguageSelection.Normalize(myOption.AudioLanguage);
+        var pageDirectory = OutputPathPolicy.InWorkDirectory(p.DownloadId, myOption.WorkDir);
+        string WorkArtifact(string path) => OutputPathPolicy.ResolveArtifact(
+            OutputPathPolicy.InWorkDirectory(path, myOption.WorkDir), myOption.RestrictedOutputRoot);
         var recordedPaths = new HashSet<string>();
         void RecordSavePath(string path)
         {
@@ -672,9 +331,10 @@ partial class Program
         }
         Task<ParsedResult> FetchTracks(string? language, string? quality = null) =>
             ExtractTracksAsync(aidOri, p.aid, p.cid, p.epid, myOption.UseTvApi, myOption.UseIntlApi,
-                myOption.UseAppApi, firstEncoding ?? string.Empty, quality ?? progressiveSelection.RequestedQuality, language,
+                myOption.UseAppApi, firstEncoding ?? string.Empty, quality ?? myOption.RequiredQuality ?? progressiveSelection.RequestedQuality, language,
                 vInfo.IntlSeasonId);
         downloadPage:
+        myOption.CancellationToken.ThrowIfCancellationRequested();
         try
         {
             // Resolve an explicit language before creating or downloading artifacts.
@@ -691,10 +351,10 @@ partial class Program
             var coverPath = $"{p.DownloadId}/{p.DownloadId}.jpg";
             if (!myOption.OnlyShowInfo)
             {
-                videoPath = OutputPathPolicy.ResolveArtifact(videoPath, myOption.RestrictedOutputRoot);
-                audioPath = OutputPathPolicy.ResolveArtifact(audioPath, myOption.RestrictedOutputRoot);
+                videoPath = WorkArtifact(videoPath);
+                audioPath = WorkArtifact(audioPath);
                 if (!myOption.SkipCover)
-                    coverPath = OutputPathPolicy.ResolveArtifact(coverPath, myOption.RestrictedOutputRoot);
+                    coverPath = WorkArtifact(coverPath);
             }
 
             //处理文件夹以.结尾导致的异常情况
@@ -708,7 +368,7 @@ partial class Program
                 subtitleInfo = SubtitleSelection.Choose(availableSubtitles, myOption, Console.In, Console.Out, subtitleSession);
                 if (!myOption.OnlyShowInfo)
                     foreach (var subtitle in subtitleInfo)
-                        subtitle.path = OutputPathPolicy.ResolveArtifact(subtitle.path, myOption.RestrictedOutputRoot);
+                        subtitle.path = WorkArtifact(subtitle.path);
             }
             if (myOption.OnlyShowInfo && myOption.SubOnly) return DownloadPageOutcome.InfoOnly;
 
@@ -716,7 +376,7 @@ partial class Program
             // successful, region-authorized media playback request.
             if (myOption.UseIntlApi && myOption.CoverOnly)
                 return await DownloadCoverOnlyAsync(p, myOption, pic,
-                    () => FormatSavePath(savePathFormat, title, null, null, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot),
+                    () => FormatSavePath(savePathFormat, title, null, null, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot, workDir: myOption.WorkDir),
                     relatedTask, RecordSavePath);
 
             // Resolve media before creating download artifacts, so a preview
@@ -726,12 +386,19 @@ partial class Program
             if (StopPreviewDownload(myOption, parsedResult)) return DownloadPageOutcome.Failed;
             if (parsedResult.IsPreviewOnly) LogWarn("当前接口仅提供试看片段。");
 
+            if (myOption.RequiredQuality is { } requiredQuality)
+            {
+                parsedResult.VideoTracks.RemoveAll(track => track.id != requiredQuality);
+                if (parsedResult.VideoTracks.Count == 0)
+                    throw new InvalidOperationException($"清晰度 {requiredQuality} 当前不可用");
+            }
+
             //处理封面&&字幕
             if (!myOption.OnlyShowInfo)
             {
-                if (!myOption.DanmakuOnly && !myOption.CoverOnly && !Directory.Exists(p.DownloadId))
+                if (!myOption.DanmakuOnly && !myOption.CoverOnly && !Directory.Exists(pageDirectory))
                 {
-                    Directory.CreateDirectory(p.DownloadId);
+                    Directory.CreateDirectory(pageDirectory);
                 }
                 if (!myOption.SkipCover && !myOption.SubOnly && !File.Exists(coverPath) && !myOption.DanmakuOnly && !myOption.CoverOnly)
                 {
@@ -747,7 +414,7 @@ partial class Program
                         await SubUtil.SaveSubtitleAsync(s.url, s.path);
                         if (myOption.SubOnly && File.Exists(s.path) && File.ReadAllText(s.path) != "")
                         {
-                            var _outSubPath = FormatSavePath(savePathFormat, title, null, null, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot);
+                            var _outSubPath = FormatSavePath(savePathFormat, title, null, null, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot, workDir: myOption.WorkDir);
                             var outputDirectory = Path.GetDirectoryName(_outSubPath);
                             if (!string.IsNullOrEmpty(outputDirectory))
                             {
@@ -764,7 +431,7 @@ partial class Program
 
                 if (myOption.SubOnly)
                 {
-                    DeleteEmptyDownloadDirectory(p.DownloadId);
+                    DeleteEmptyDownloadDirectory(pageDirectory);
                     return DownloadPageOutcome.ExclusiveArtifact;
                 }
             }
@@ -777,7 +444,7 @@ partial class Program
 
             if (Config.DEBUG_LOG)
             {
-                var debugPath = OutputPathPolicy.ResolveArtifact($"debug_{DateTime.Now:yyyyMMddHHmmssfff}.json", myOption.RestrictedOutputRoot);
+                var debugPath = WorkArtifact($"debug_{DateTime.Now:yyyyMMddHHmmssfff}.json");
                 File.WriteAllText(debugPath, parsedResult.WebJsonString);
             }
 
@@ -790,12 +457,14 @@ partial class Program
                 ForceHttp = myOption.ForceHttp,
                 MultiThread = myOption.MultiThread,
                 RelatedTask = relatedTask,
+                CancellationToken = myOption.CancellationToken,
                 RestrictedOutputRoot = myOption.RestrictedOutputRoot,
             };
 
             bool MuxAndCleanUp(string savePath, string videoPath, string audioPath, List<AudioMaterial> audioMaterial,
                 bool useMp4box, bool isHevc)
             {
+                myOption.CancellationToken.ThrowIfCancellationRequested();
                 Log($"开始合并音视频{(subtitleInfo.Any() ? "和字幕" : "")}...");
                 var muxed = MediaOutput.Write(savePath, staged => BBDownTMuxer.MuxAV(useMp4box, videoPath, audioPath, audioMaterial, staged,
                     desc,
@@ -804,13 +473,13 @@ partial class Program
                     multiPage ? p.title : "",
                     GetCoverForMux(myOption, coverPath),
                     myOption.Language,
-                    subtitleInfo, myOption.AudioOnly, myOption.VideoOnly, p.points, p.pubTime, myOption.SimplyMux, isHevc, myOption.RestrictedOutputRoot));
+                    subtitleInfo, myOption.AudioOnly, myOption.VideoOnly, p.points, p.pubTime, myOption.SimplyMux, isHevc, myOption.RestrictedOutputRoot, myOption.CancellationToken));
                 if (!muxed)
                 {
                     LogError("合并失败");
                     return false;
                 }
-                OutputOwnership.Default.Record(savePath, p);
+                myOption.OutputOwnership.Record(savePath, p);
                 Log("清理临时文件...");
                 Thread.Sleep(200);
                 MediaOutput.DeleteInput(videoPath, savePath);
@@ -825,7 +494,7 @@ partial class Program
                 foreach (var s in subtitleInfo) File.Delete(s.path);
                 if (!myOption.SkipCover && IsLastPageUsingDownloadDirectory(selectedPagesInfo, p))
                     File.Delete(coverPath);
-                DeleteEmptyDownloadDirectory(p.DownloadId);
+                DeleteEmptyDownloadDirectory(pageDirectory);
             }
 
             if ((parsedResult.VideoTracks.Any() || parsedResult.AudioTracks.Any()) && !parsedResult.Clips.Any())   //dash
@@ -891,11 +560,11 @@ partial class Program
                     ?? AudioLanguageSelection.Normalize(parsedResult.DefaultAudioLanguage) ?? requestedAudioLanguage;
 
                 LogDebug("Format Before: " + savePathFormat);
-                savePath = FormatSavePath(savePathFormat, title, selectedVideo, selectedAudio, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot);
+                savePath = FormatSavePath(savePathFormat, title, selectedVideo, selectedAudio, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot, workDir: myOption.WorkDir);
                 savePath = AudioLanguageSelection.OutputPath(savePath, requestedAudioLanguage, myOption.AudioOnly && !myOption.VideoOnly,
                     myOption.VideoOnly && !myOption.AudioOnly);
                 savePath = OutputPathPolicy.ResolveArtifact(savePath, myOption.RestrictedOutputRoot);
-                savePath = OutputPathPolicy.ResolveArtifact(OutputOwnership.Default.Resolve(savePath, p, pagesCount > 1), myOption.RestrictedOutputRoot);
+                savePath = OutputPathPolicy.ResolveArtifact(myOption.OutputOwnership.Resolve(savePath, p, pagesCount > 1), myOption.RestrictedOutputRoot);
                 LogDebug("Format After: " + savePath);
 
                 var cachedOutput = ShouldUseMuxedOutputCache(myOption, savePath) ? savePath
@@ -947,7 +616,7 @@ partial class Program
 
                 if (selectedBackgroundAudio != null)
                 {
-                    var backgroundPath = $"{p.DownloadId}/{p.DownloadId}.{p.cid}.P{p.index}.back_ground.m4a";
+                    var backgroundPath = WorkArtifact($"{p.DownloadId}/{p.DownloadId}.{p.cid}.P{p.index}.back_ground.m4a");
                     Log($"开始下载P{p.index}背景配音...");
                     await DownloadTrackAsync(selectedBackgroundAudio.baseUrl, backgroundPath, downloadConfig, video: false,
                         resourceIdentity: GetTrackResumeIdentity(p, apiType, "background-audio", audio: selectedBackgroundAudio,
@@ -1019,9 +688,9 @@ partial class Program
                     Console.WriteLine();
                 }
                 if (myOption.OnlyShowInfo) return DownloadPageOutcome.InfoOnly;
-                savePath = FormatSavePath(savePathFormat, title, parsedResult.VideoTracks.FirstOrDefault(), null, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot);
+                savePath = FormatSavePath(savePathFormat, title, parsedResult.VideoTracks.FirstOrDefault(), null, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot, workDir: myOption.WorkDir);
                 savePath = AudioLanguageSelection.OutputPath(savePath, null, myOption.AudioOnly, myOption.VideoOnly && !myOption.AudioOnly);
-                savePath = OutputPathPolicy.ResolveArtifact(OutputOwnership.Default.Resolve(savePath, p, pagesCount > 1), myOption.RestrictedOutputRoot);
+                savePath = OutputPathPolicy.ResolveArtifact(myOption.OutputOwnership.Resolve(savePath, p, pagesCount > 1), myOption.RestrictedOutputRoot);
                 var cachedOutput = ShouldUseMuxedOutputCache(myOption, savePath) ? savePath
                     : FindLegacyOutput(myOption, savePath, savePathFormat, title, parsedResult.VideoTracks.FirstOrDefault(), null, p,
                         pagesCount, apiType, pubTime, null);
@@ -1040,7 +709,7 @@ partial class Program
                 for (int i = 0; i < clips.Count; i++)
                 {
                     var link = clips[i];
-                    videoPath = $"{p.DownloadId}/{p.DownloadId}.P{p.index}.{p.cid}.{i.ToString(pad)}.mp4";
+                    videoPath = WorkArtifact($"{p.DownloadId}/{p.DownloadId}.P{p.index}.{p.cid}.{i.ToString(pad)}.mp4");
                     files.Add(videoPath);
                     Log($"开始下载P{p.index}视频, 片段({(i + 1).ToString(pad)}/{clips.Count})...");
                     await DownloadTrackAsync(link, videoPath, downloadConfig, video: true,
@@ -1049,7 +718,7 @@ partial class Program
                 }
                 Log($"下载P{p.index}完毕");
                 Log("开始合并分段...");
-                videoPath = $"{p.DownloadId}/{p.DownloadId}.P{p.index}.{p.cid}.mp4";
+                videoPath = WorkArtifact($"{p.DownloadId}/{p.DownloadId}.P{p.index}.{p.cid}.mp4");
                 BBDownTMuxer.MergeFLV(files.ToArray(), videoPath);
                 if (myOption.SkipMux)
                 {
@@ -1077,11 +746,11 @@ partial class Program
             }
             return DownloadPageOutcome.Completed;
         }
-        catch (Exception ex) when (pageRetry.TryGetDelay(ex, out retryDelay))
+        catch (Exception ex) when (!myOption.CancellationToken.IsCancellationRequested && pageRetry.TryGetDelay(ex, out retryDelay))
         {
             LogError(ErrorText.Describe(ex));
             LogWarn($"下载出现异常，{retryDelay.TotalSeconds:0}秒后重新解析此分P并续传...");
-            await Task.Delay(retryDelay);
+            await Task.Delay(retryDelay, myOption.CancellationToken);
             goto downloadPage;
         }
     }
@@ -1282,7 +951,7 @@ partial class Program
             .ToList();
     }
 
-    internal static string FormatSavePath(string savePathFormat, string title, Video? videoTrack, Audio? audioTrack, Page p, int pagesCount, string apiType, long pubTime, string? restrictedRoot = null, bool logErrors = true)
+    internal static string FormatSavePath(string savePathFormat, string title, Video? videoTrack, Audio? audioTrack, Page p, int pagesCount, string apiType, long pubTime, string? restrictedRoot = null, bool logErrors = true, string? workDir = null)
     {
         var videoTitle = CleanNamePart(title);
         var pageTitle = CleanNamePart(p.title);
@@ -1291,7 +960,7 @@ partial class Program
                 OutputNameLimit.Shorten(videoTitle, cap), OutputNameLimit.Shorten(pageTitle, cap),
                 OutputNameLimit.Shorten(ownerName, cap), videoTrack, audioTrack, p, pagesCount, apiType, pubTime, logErrors),
             videoTitle, pageTitle, ownerName);
-        return OutputPathPolicy.Resolve(result, restrictedRoot);
+        return OutputPathPolicy.Resolve(result, restrictedRoot, workDir: workDir);
     }
 
     internal static string? FindLegacyOutput(MyOption myOption, string savePath, string savePathFormat, string title,
@@ -1308,9 +977,9 @@ partial class Program
         {
             () => OutputPathPolicy.Resolve(ExpandSavePath(format, LegacyNamePart(title), LegacyNamePart(p.title),
                 p.ownerName == null ? "" : LegacyNamePart(p.ownerName), videoTrack, audioTrack, p, pagesCount, apiType, pubTime,
-                logErrors: false), myOption.RestrictedOutputRoot),
+                logErrors: false), myOption.RestrictedOutputRoot, workDir: myOption.WorkDir),
             () => FormatSavePath(format, title, videoTrack, audioTrack, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot,
-                logErrors: false)
+                logErrors: false, workDir: myOption.WorkDir)
         });
         var tried = new HashSet<string>(OutputPathPolicy.PathComparer);
         foreach (var candidate in candidates)
@@ -1323,7 +992,7 @@ partial class Program
                 legacy = OutputPathPolicy.ResolveArtifact(legacy, myOption.RestrictedOutputRoot);
                 if (!string.Equals(Path.GetFullPath(legacy), Path.GetFullPath(savePath), OutputPathPolicy.PathComparison)
                     && ShouldUseMuxedOutputCache(myOption, legacy)
-                    && !OutputOwnership.Default.IsOwnedByAnother(legacy, p))
+                    && !myOption.OutputOwnership.IsOwnedByAnother(legacy, p))
                     return legacy;
             }
             catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)

@@ -14,7 +14,8 @@ public class SpaceVideoFetcher : IFetcher
     internal static async Task<VInfo> FetchAsync(
         string id,
         Func<string, Task<string>> fetch,
-        Func<string, string, Task> writeList)
+        Func<string, string, Task> writeList,
+        string? workDir = null)
     {
         id = id[4..];
         // using the live API can bypass w_rid
@@ -31,7 +32,7 @@ public class SpaceVideoFetcher : IFetcher
             pageNumber++;
             urls.AddRange((await GetVideosByPageAsync(pageNumber, pageSize, id, fetch)).Urls);
         }
-        var path = Path.GetFullPath($"{userName}的投稿视频.txt");
+        var path = Path.GetFullPath($"{userName}的投稿视频.txt", workDir ?? Environment.CurrentDirectory);
         // Return only after every page and the complete file write succeed.
         await writeList(path, string.Join(Environment.NewLine, urls));
         return new SpaceVideoInfo

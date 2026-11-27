@@ -12,15 +12,18 @@ internal static class OutputPathPolicy
     internal static StringComparison ComparisonFor(bool windows, bool macOS)
         => windows || macOS ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    internal static string Resolve(string path, string? restrictedRoot, Func<string, bool>? isLink = null)
+    internal static string Resolve(string path, string? restrictedRoot, Func<string, bool>? isLink = null, string? workDir = null)
     {
         // CLI and explicitly unrestricted servers retain absolute-path support.
-        if (restrictedRoot is null) return path;
+        if (restrictedRoot is null) return InWorkDirectory(path, workDir);
         if (Path.IsPathRooted(path))
             throw new ArgumentException("服务器输出模板展开后必须是相对路径");
 
         return ValidateContained(Path.GetFullPath(path, Path.GetFullPath(restrictedRoot)), restrictedRoot, isLink);
     }
+
+    internal static string InWorkDirectory(string path, string? workDir)
+        => string.IsNullOrEmpty(workDir) ? path : Path.GetFullPath(path, workDir);
 
     internal static string ResolveArtifact(string path, string? restrictedRoot, Func<string, bool>? isLink = null)
         => restrictedRoot is null ? path : ValidateContained(Path.GetFullPath(path), restrictedRoot, isLink);
