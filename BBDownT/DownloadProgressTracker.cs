@@ -30,7 +30,7 @@ internal sealed class DownloadProgressTracker
     private bool verificationLogged;
 
     internal DownloadProgressTracker(long totalLength, IReadOnlyList<long> rangeLengths,
-        Action<double, long, string?> render, Action<string> log)
+        Action<double, long, string?> render, Action<string> log, Action<long, long?>? reportBytes = null)
     {
         this.totalLength = totalLength;
         this.rangeLengths = rangeLengths.ToArray();
@@ -40,7 +40,10 @@ internal sealed class DownloadProgressTracker
         verifying = new bool[rangeLengths.Count];
         this.render = render;
         this.log = log;
+        this.reportBytes = reportBytes;
     }
+
+    private readonly Action<long, long?>? reportBytes;
 
     internal void Restore(int index, long bytes, bool needsVerification)
     {
@@ -109,6 +112,8 @@ internal sealed class DownloadProgressTracker
             var percent = length > 0 ? 100.0 * verified.Sum() / length : 0;
             status = $"校验 {percent.ToString("0.00", CultureInfo.InvariantCulture)}%";
         }
-        render(totalLength > 0 ? (double)completed.Sum() / totalLength : 0, transferred, status);
+        var received = completed.Sum();
+        reportBytes?.Invoke(received, totalLength > 0 ? totalLength : null);
+        render(totalLength > 0 ? (double)received / totalLength : 0, transferred, status);
     }
 }

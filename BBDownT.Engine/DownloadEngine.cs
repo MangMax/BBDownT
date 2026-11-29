@@ -10,6 +10,9 @@ public sealed record DownloadRequest(string Url, string OutputDirectory, string 
     public string? Encoding { get; init; }
     public string? RequiredQuality { get; init; }
     public string? Pages { get; init; }
+    public string? WorkingDirectory { get; init; }
+    public Action<DownloadPartProgress>? PartProgress { get; init; }
+    public DownloadPartControl? PartControl { get; init; }
     public DownloadKind Kind { get; init; }
     public bool IncludeDanmaku { get; init; }
     public bool SkipAiSubtitles { get; init; } = true;
@@ -28,6 +31,16 @@ public sealed class DownloadEngine(string stateDirectory)
 {
     private static readonly SemaphoreSlim Gate = new(1);
     private readonly OutputOwnership outputOwnership = new(Path.Combine(stateDirectory, OutputOwnership.FileName));
+    private readonly string coverCacheDirectory = Path.Combine(stateDirectory, "Covers");
+
+    public Uri? FindCachedCover(string videoId, string partId)
+    {
+        var path = DownloadCoverCache.GetPath(coverCacheDirectory, videoId, partId);
+        return File.Exists(path) ? new Uri(path) : null;
+    }
+
+    public Task CacheCoverAsync(string videoId, string partId, Uri cover, CancellationToken cancellationToken)
+        => DownloadCoverCache.SaveAsync(DownloadCoverCache.GetPath(coverCacheDirectory, videoId, partId), cover.AbsoluteUri, cancellationToken);
 
     public async Task<IReadOnlyList<string>> DownloadAsync(
         DownloadRequest request, IProgress<double>? progress, CancellationToken cancellationToken)
@@ -38,19 +51,22 @@ public sealed class DownloadEngine(string stateDirectory)
             Directory.CreateDirectory(stateDirectory);
             var task = new DownloadTask("", request.Url, DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             {
+                PartReporter = request.PartProgress,
+                PartControl = request.PartControl,
                 ProgressReporter = progress
             };
             var option = new MyOption
             {
                 Url = request.Url,
                 WorkDir = request.OutputDirectory,
+                TemporaryWorkDir = request.WorkingDirectory,
                 FFmpegPath = Path.GetFullPath(request.FFmpegPath),
-                UseAppApi = true,
                 Cookie = request.Cookie,
                 AccessToken = request.AccessToken,
                 UserAgent = request.UserAgent,
                 UseHostCredentials = true,
                 OutputOwnership = outputOwnership,
+                CoverCacheDirectory = coverCacheDirectory,
                 EncodingPriority = request.Encoding,
                 RequiredQuality = request.RequiredQuality,
                 SelectPage = request.Pages ?? "",

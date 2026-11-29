@@ -7,6 +7,7 @@ internal enum DownloadPageOutcome
     Partial,
     InfoOnly,
     ExclusiveArtifact,
+    Deferred,
     Failed
 }
 

@@ -74,6 +74,12 @@ public class CoverSelectionTests
         Assert.Equal(expected, Program.GetCoverExtension(url));
     }
 
+    [Theory]
+    [InlineData("https://example.test/episode.jpg", "https://example.test/episode.jpg")]
+    [InlineData(null, "https://example.test/season.jpg")]
+    public void CoverSelection_PrefersTheEpisodeImage(string? episodeCover, string expected)
+        => Assert.Equal(expected, Program.SelectCover(episodeCover, "https://example.test/season.jpg"));
+
     [Fact]
     public void SkipCover_DoesNotProbeOrEmbedAnExistingCachedCover()
     {

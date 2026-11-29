@@ -6,6 +6,96 @@ namespace BBDownT.Tests;
 public class PageDownloadRunnerTests
 {
     [Fact]
+    public async Task ResumingRetainsCompletedOutputsWithoutRunningTheirDownloadAgain()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var control = new DownloadPartControl(Path.GetTempPath());
+            var option = new MyOption();
+            var page = Pages(1)[0];
+            var first = new DownloadTask("10", "", 0);
+            await control.RunAsync(page, option, first, _ =>
+            {
+                first.AddSavePath(path);
+                return Task.FromResult(DownloadPageOutcome.Completed);
+            });
+
+            control.Reset();
+            var resumed = new DownloadTask("10", "", 0);
+            var outcome = await control.RunAsync(page, option, resumed, _ => throw new InvalidOperationException("Completed part ran again"));
+            Assert.Equal(DownloadPageOutcome.AlreadyExists, outcome);
+            Assert.Equal(path, Assert.Single(resumed.SavePaths));
+
+            File.Delete(path);
+            var restored = await control.RunAsync(page, option, new DownloadTask("10", "", 0), _ =>
+                Task.FromResult(DownloadPageOutcome.Completed));
+            Assert.Equal(DownloadPageOutcome.Completed, restored);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task PausingAnActivePartRetainsItsDataAndLetsTheNextPartFinish()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var control = new DownloadPartControl(workspace);
+        var parts = new Dictionary<int, DownloadPartStage>();
+        var task = new DownloadTask("10", "", 0) { PartReporter = part => parts[part.Index] = part.Stage };
+        var runner = new PageDownloadRunner(_ => false, _ => { }, (_, _) => Task.CompletedTask, _ => { });
+        var pages = Pages(2);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var partial = Path.Combine(workspace, "1", "partial");
+        try
+        {
+            var running = runner.RunAsync(pages, false, 0, page => control.RunAsync(page, new MyOption(), task, async option =>
+            {
+                if (page.index == 1)
+                {
+                    Directory.CreateDirectory(option.TemporaryWorkDir!);
+                    await File.WriteAllTextAsync(partial, "retained");
+                    started.SetResult();
+                    await Task.Delay(Timeout.Infinite, option.CancellationToken);
+                }
+
+                return DownloadPageOutcome.Completed;
+            }), reportPart: task.ReportPart);
+
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            control.SetState(1, DownloadPartStage.Paused);
+            await running.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(DownloadPartStage.Paused, parts[1]);
+            Assert.Equal(DownloadPartStage.Completed, parts[2]);
+            Assert.Equal("retained", await File.ReadAllTextAsync(partial));
+
+            control.SetState(1, DownloadPartStage.Canceled);
+            await runner.RunAsync(pages, false, 0, page => control.RunAsync(page, new MyOption(), task, _ =>
+            {
+                Assert.Equal(2, page.index);
+                return Task.FromResult(DownloadPageOutcome.Completed);
+            }), reportPart: task.ReportPart);
+            Assert.Equal(DownloadPartStage.Canceled, parts[1]);
+            Assert.False(File.Exists(partial));
+
+            control.SetState(1, DownloadPartStage.Removed);
+            control.Reset();
+            await runner.RunAsync(pages, false, 0, page => control.RunAsync(page, new MyOption(), task, _ =>
+            {
+                Assert.Equal(2, page.index);
+                return Task.FromResult(DownloadPageOutcome.Completed);
+            }), reportPart: task.ReportPart);
+            Assert.Equal(DownloadPartStage.Removed, parts[1]);
+        }
+        finally
+        {
+            if (Directory.Exists(workspace)) Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task SameAidDifferentCidsAreDownloadedAndArchivedIndividually()
     {
         var pages = Pages(3);

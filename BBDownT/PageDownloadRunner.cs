@@ -21,7 +21,7 @@ internal sealed class PageDownloadRunner(
     internal async Task RunAsync(
         List<Page> pages, bool saveArchives, int delaySeconds,
         Func<Page, Task<DownloadPageOutcome>> downloadPage, IReadOnlyCollection<Page>? allPages = null,
-        CancellationToken cancellationToken = default, string archiveVariant = "")
+        CancellationToken cancellationToken = default, string archiveVariant = "", Action<int, int>? startPage = null, Action<DownloadPartProgress>? reportPart = null)
     {
         // A legacy AID cannot prove completion of every page. Only the original
         // unfiltered list can confirm that an AID still represents one page.
@@ -44,9 +44,11 @@ internal sealed class PageDownloadRunner(
                 await delayMilliseconds(delaySeconds * 1000, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
             }
+            startPage?.Invoke(position, pages.Count);
             log($"开始解析P{page.index}: {page.DownloadId}... ({position + 1} of {pages.Count})");
             if (archived)
             {
+                reportPart?.Invoke(new(page.index, page.title, DownloadPartStage.Existing, 1));
                 log($"P{page.index}已下载过, 跳过下载...");
                 continue;
             }
@@ -56,12 +58,15 @@ internal sealed class PageDownloadRunner(
             try
             {
                 outcome = await downloadPage(page);
+                if (outcome == DownloadPageOutcome.Deferred)
+                    continue;
                 if (!outcome.IsSuccessful())
                     throw new InvalidOperationException("下载未完成");
             }
             catch (Exception error) when (!cancellationToken.IsCancellationRequested
                 && !MustStopBatch(error))
             {
+                reportPart?.Invoke(new(page.index, page.title, DownloadPartStage.Failed, Error: ErrorText.Describe(error)));
                 failures.Add((page.index, error));
                 consecutiveNetworkFailures = PageDownloadRetry.IsNetworkFailure(error) ? consecutiveNetworkFailures + 1 : 0;
                 if (consecutiveNetworkFailures >= MaxConsecutiveNetworkFailures && position < pages.Count - 1)
@@ -81,6 +86,8 @@ internal sealed class PageDownloadRunner(
                 throw new PageDownloadBatchException(failures, remaining, "字幕获取失败");
             }
 
+            reportPart?.Invoke(new(page.index, page.title, outcome == DownloadPageOutcome.AlreadyExists
+                ? DownloadPartStage.Existing : DownloadPartStage.Completed, 1));
             consecutiveNetworkFailures = 0;
             if (saveArchives && outcome.ShouldArchive())
                 archive(archiveKey);

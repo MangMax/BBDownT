@@ -31,19 +31,6 @@ public class DownloadDirectoryTests
     }
 
     [Fact]
-    public void SharedCoverIsKeptUntilTheLastSelectedPageOfItsDownloadDirectory()
-    {
-        Page a1 = new(1, "10", "1", "", "P1", 1, 0), b1 = new(1, "20", "2", "", "P1", 1, 0),
-            a2 = new(2, "10", "3", "", "P2", 1, 0), unselected = new(3, "10", "4", "", "P3", 1, 0);
-        var selected = new List<Page> { a1, b1, a2 };
-
-        Assert.False(Program.IsLastPageUsingDownloadDirectory(selected, a1));
-        Assert.True(Program.IsLastPageUsingDownloadDirectory(selected, b1));
-        Assert.True(Program.IsLastPageUsingDownloadDirectory(selected, a2));
-        Assert.True(Program.IsLastPageUsingDownloadDirectory(selected, unselected));
-    }
-
-    [Fact]
     public void LeftoverCoversAreRemovedWithoutTouchingResumeData()
     {
         using var files = new MediaTestDirectory();
@@ -52,6 +39,7 @@ public class DownloadDirectoryTests
         File.WriteAllText(Path.Combine(files.Root, "10", "10.jpg"), "cover");
         var cover = Path.Combine(files.Root, "20", "20.jpg");
         File.WriteAllText(cover, "cover");
+        var partCover = files.Write("20/20.P1.2.jpg", "episode cover");
         var track = files.Write("20/20.P1.2.mp4", "partial track");
         var pages = new List<Page>
         {
@@ -71,6 +59,7 @@ public class DownloadDirectoryTests
 
         Assert.False(Directory.Exists(Path.Combine(files.Root, "10")));
         Assert.False(File.Exists(cover));
+        Assert.False(File.Exists(partCover));
         Assert.Equal("partial track", File.ReadAllText(track));
     }
 }

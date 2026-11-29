@@ -381,7 +381,8 @@ internal static class BBDownTDownloadUtil
         }
         using var progress = new ProgressBar(config.RelatedTask);
         var tracker = new DownloadProgressTracker(metadata?.TotalLength ?? 0,
-            [metadata?.TotalLength ?? long.MaxValue], progress.ReportDownload, message => Log(message));
+            [metadata?.TotalLength ?? long.MaxValue], progress.ReportDownload, message => Log(message),
+            config.RelatedTask is { PartReporter: not null } singleTask ? singleTask.ReportFileBytes : null);
         var saved = await DownloadResumeState.LoadAsync(OutputPathPolicy.ResolveArtifact(tmpName + ".resume", config.RestrictedOutputRoot));
         if (saved is not null && saved.MatchesRange(DownloadResumeState.Scope(url, config.ResourceIdentity), 0, null, metadata?.TotalLength)
             && (metadata is null || !saved.Validator.KnownChanged(metadata.Validator)) && await saved.MatchesFileAsync(tmpName))
@@ -464,7 +465,8 @@ internal static class BBDownTDownloadUtil
         LogDebug("分段数量：{0}", total);
         using var progress = new ProgressBar(config.RelatedTask);
         var tracker = new DownloadProgressTracker(fileSize,
-            allClips.Select(clip => clip.to - clip.from + 1).ToArray(), progress.ReportDownload, message => Log(message));
+            allClips.Select(clip => clip.to - clip.from + 1).ToArray(), progress.ReportDownload, message => Log(message),
+            config.RelatedTask is { PartReporter: not null } multiTask ? multiTask.ReportFileBytes : null);
         var identity = DownloadResumeState.Scope(url, config.ResourceIdentity);
         foreach (var clip in allClips)
         {

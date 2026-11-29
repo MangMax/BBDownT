@@ -30,7 +30,10 @@ internal static class BangumiPageMapper
                 0,
                 allowMissingPublicationTime && !episode.TryGetProperty("pub_time", out _)
                     ? 0
-                    : episode.GetProperty("pub_time").GetInt64());
+                    : episode.GetProperty("pub_time").GetInt64())
+            {
+                cover = episode.TryGetProperty("cover", out var artwork) ? artwork.GetString() : null,
+            };
             if (page.epid == selectedEpisodeId) selectedIndex = page.index.ToString();
             pages.Add(page);
         }

@@ -4,10 +4,22 @@ using System.Text.Json.Serialization;
 
 namespace BBDownT;
 
+public enum DownloadPartStage { Waiting, Resolving, Extras, Video, Audio, Muxing, Retrying, Completed, Existing, Failed, Canceled, Skipped, Paused, Removed }
+
+public sealed record DownloadPartProgress(int Index, string Title, DownloadPartStage Stage, double? Progress = null, string? Error = null)
+{
+    public long? DownloadedBytes { get; init; }
+    public long? TotalBytes { get; init; }
+    public double BytesPerSecond { get; init; }
+}
+
 public sealed class DownloadTask
 {
     private readonly object stateLock = new();
     private long? taskStartTime;
+    private int pagePosition;
+    private int pageCount = 1;
+    private DownloadPartProgress? currentPart;
 
     public DownloadTask(string aid, string url, long taskCreateTime)
         : this(Guid.NewGuid().ToString("N"), aid, url, taskCreateTime)
@@ -62,13 +74,70 @@ public sealed class DownloadTask
 
     internal IProgress<double>? ProgressReporter { get; set; }
 
+    internal Action<DownloadPartProgress>? PartReporter { get; set; }
+    internal DownloadPartControl? PartControl { get; set; }
+
+    internal void ReportStoppedPart(int index, string title, DownloadPartStage stage)
+    {
+        lock (stateLock)
+        {
+            var part = currentPart is { } current && current.Index == index && stage == DownloadPartStage.Paused
+                ? current with { Stage = stage, BytesPerSecond = 0 }
+                : new DownloadPartProgress(index, title, stage);
+            ReportPart(part);
+        }
+    }
+
+    internal void ReportFileBytes(long received, long? total)
+    {
+        lock (stateLock)
+        {
+            if (currentPart is { } part)
+                ReportPart(part with { DownloadedBytes = received, TotalBytes = total });
+        }
+    }
+
+    internal void ReportPart(DownloadPartProgress part)
+    {
+        lock (stateLock)
+        {
+            if (PartReporter is null) return;
+            currentPart = part;
+            PartReporter?.Invoke(part);
+        }
+    }
+
+    internal void ReportStage(DownloadPartStage stage)
+    {
+        lock (stateLock)
+        {
+            if (currentPart is { } part)
+                ReportPart(part with { Stage = stage, Progress = null, DownloadedBytes = null, TotalBytes = null, BytesPerSecond = 0 });
+        }
+    }
+
+    internal void StartPage(int position, int count)
+    {
+        lock (stateLock)
+        {
+            pagePosition = position;
+            pageCount = count;
+            if (count > 1)
+                ProgressReporter?.Report((double)position / count);
+        }
+    }
+
     internal void ReportProgress(double progress)
     {
         lock (stateLock)
         {
             Progress = ProgressBar.NormalizeProgress(progress);
+            // Track completion can precede audio download, muxing and the next page.
+            ProgressReporter?.Report((pagePosition + Progress * 0.95) / pageCount);
+            if (currentPart is { Stage: DownloadPartStage.Video or DownloadPartStage.Audio } part
+                && (int)((part.Progress ?? -1) * 100) != (int)(Progress * 100))
+                ReportPart(part with { Progress = Progress });
         }
-        ProgressReporter?.Report(Progress);
     }
 
     internal void ReportDownloadedBytes(long bytes, double bytesPerSecond)
@@ -77,6 +146,8 @@ public sealed class DownloadTask
         {
             TotalDownloadedBytes += bytes;
             DownloadSpeed = bytesPerSecond;
+            if (currentPart is { DownloadedBytes: not null } part)
+                ReportPart(part with { BytesPerSecond = bytesPerSecond });
         }
     }
 

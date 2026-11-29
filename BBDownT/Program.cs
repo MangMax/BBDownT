@@ -253,6 +253,11 @@ partial class Program
 
         var plan = PageDownloadPlan.Create(
             vInfo, myOption, selectedPages, SinglePageDefaultSavePath, MultiPageDefaultSavePath);
+        if (relatedTask?.PartReporter is { } reportPart)
+            foreach (var page in plan.Pages)
+                reportPart(relatedTask.PartControl?.GetCompletedOutputs(page) is not null
+                    ? new(page.index, page.title, DownloadPartStage.Existing, 1)
+                    : new(page.index, page.title, DownloadPartStage.Waiting));
         var runner = new PageDownloadRunner(
             CheckAidFromFile, SaveAidToFile,
             (milliseconds, token) => Task.Delay(milliseconds, token), message => Log(message));
@@ -264,14 +269,21 @@ partial class Program
         try
         {
             await runner.RunAsync(plan.Pages, useAidArchive && ReadsMediaArchive(myOption), delay,
-                page => DownloadPageAsync(page, myOption, vInfo, plan.Pages, plan.IsMultiPage, encodingPriority, dfnPriority, firstEncoding,
-                    downloadDanmaku, downloadDanmakuFormats, plan.SavePathFormat, fetchedAid, apiType, relatedTask, subtitleSession),
-                vInfo.PagesInfo, myOption.CancellationToken, archiveVariant: GetArchiveVariant(myOption));
+                page =>
+                {
+                    Task<DownloadPageOutcome> Download(MyOption options) => DownloadPageAsync(page, options, vInfo, plan.IsMultiPage, encodingPriority, dfnPriority, firstEncoding,
+                        downloadDanmaku, downloadDanmakuFormats, plan.SavePathFormat, fetchedAid, apiType, relatedTask, subtitleSession);
+                    return relatedTask?.PartControl is { } control
+                        ? control.RunAsync(page, myOption, relatedTask, Download)
+                        : Download(myOption);
+                },
+                vInfo.PagesInfo, myOption.CancellationToken, archiveVariant: GetArchiveVariant(myOption),
+                startPage: relatedTask is null ? null : relatedTask.StartPage, reportPart: relatedTask?.PartReporter);
         }
         finally
         {
             if (NeedsMuxer(myOption) && !myOption.SkipCover)
-                DeleteLeftoverCovers(plan.Pages, myOption.RestrictedOutputRoot, myOption.WorkDir);
+                DeleteLeftoverCovers(plan.Pages, myOption.RestrictedOutputRoot, myOption.TemporaryWorkDir ?? myOption.WorkDir);
         }
     }
 
@@ -284,18 +296,20 @@ partial class Program
         return option.AudioOnly == option.VideoOnly ? ":streams" : option.AudioOnly ? ":streams:audio" : ":streams:video";
     }
 
-    internal static bool IsLastPageUsingDownloadDirectory(IEnumerable<Page> selectedPages, Page page)
-        => !selectedPages.SkipWhile(other => other != page).Skip(1).Any(other => other.DownloadId == page.DownloadId);
+    private static string PageCoverName(Page page) => $"{page.DownloadId}.P{page.index}.{page.cid}.jpg";
 
     internal static void DeleteLeftoverCovers(IEnumerable<Page> pages, string? restrictedOutputRoot, string? workDir = null)
     {
-        foreach (var id in pages.Select(page => page.DownloadId).Distinct())
+        foreach (var group in pages.GroupBy(page => page.DownloadId))
         {
             try
             {
+                var id = group.Key;
                 var directory = OutputPathPolicy.InWorkDirectory(id, workDir);
                 if (!Directory.Exists(directory)) continue;
                 File.Delete(OutputPathPolicy.ResolveArtifact(Path.Combine(directory, $"{id}.jpg"), restrictedOutputRoot));
+                foreach (var page in group)
+                    File.Delete(OutputPathPolicy.ResolveArtifact(Path.Combine(directory, PageCoverName(page)), restrictedOutputRoot));
                 DeleteEmptyDownloadDirectory(directory);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -305,7 +319,7 @@ partial class Program
         }
     }
 
-    private static async Task<DownloadPageOutcome> DownloadPageAsync(Page p, MyOption myOption, VInfo vInfo, List<Page> selectedPagesInfo, bool multiPage, Dictionary<string, byte> encodingPriority, Dictionary<string, int> dfnPriority,
+    private static async Task<DownloadPageOutcome> DownloadPageAsync(Page p, MyOption myOption, VInfo vInfo, bool multiPage, Dictionary<string, byte> encodingPriority, Dictionary<string, int> dfnPriority,
         string? firstEncoding, bool downloadDanmaku, BBDownTDanmakuFormat[] downloadDanmakuFormats, string savePathFormat, string aidOri, string apiType, DownloadTask? relatedTask = null, SubtitleSelection.Session? subtitleSession = null)
     {
         string desc = string.IsNullOrEmpty(p.desc) ? vInfo.Desc : p.desc;
@@ -321,9 +335,10 @@ partial class Program
         TimeSpan retryDelay;
         var progressiveSelection = new ProgressiveStreamSelection();
         var requestedAudioLanguage = AudioLanguageSelection.Normalize(myOption.AudioLanguage);
-        var pageDirectory = OutputPathPolicy.InWorkDirectory(p.DownloadId, myOption.WorkDir);
+        var workDir = myOption.TemporaryWorkDir ?? myOption.WorkDir;
+        var pageDirectory = OutputPathPolicy.InWorkDirectory(p.DownloadId, workDir);
         string WorkArtifact(string path) => OutputPathPolicy.ResolveArtifact(
-            OutputPathPolicy.InWorkDirectory(path, myOption.WorkDir), myOption.RestrictedOutputRoot);
+            OutputPathPolicy.InWorkDirectory(path, workDir), myOption.RestrictedOutputRoot);
         var recordedPaths = new HashSet<string>();
         void RecordSavePath(string path)
         {
@@ -335,6 +350,7 @@ partial class Program
                 vInfo.IntlSeasonId);
         downloadPage:
         myOption.CancellationToken.ThrowIfCancellationRequested();
+        relatedTask?.ReportPart(new(p.index, p.title, DownloadPartStage.Resolving));
         try
         {
             // Resolve an explicit language before creating or downloading artifacts.
@@ -348,12 +364,16 @@ partial class Program
 
             string videoPath = AudioLanguageSelection.WithLanguageSuffix($"{p.DownloadId}/{p.DownloadId}.P{p.index}.{p.cid}.mp4", requestedAudioLanguage);
             string audioPath = AudioLanguageSelection.WithLanguageSuffix($"{p.DownloadId}/{p.DownloadId}.P{p.index}.{p.cid}.m4a", requestedAudioLanguage);
-            var coverPath = $"{p.DownloadId}/{p.DownloadId}.jpg";
+            var covers = myOption.CoverCacheDirectory;
+            var coverUrl = covers is not null && vInfo.IsBangumi ? p.cover : SelectCover(p.cover, pic);
+            var coverPath = covers is null
+                ? $"{p.DownloadId}/{PageCoverName(p)}"
+                : DownloadCoverCache.GetPath(covers, p.DownloadId, p.cid);
             if (!myOption.OnlyShowInfo)
             {
                 videoPath = WorkArtifact(videoPath);
                 audioPath = WorkArtifact(audioPath);
-                if (!myOption.SkipCover)
+                if (!myOption.SkipCover && covers is null)
                     coverPath = WorkArtifact(coverPath);
             }
 
@@ -393,6 +413,7 @@ partial class Program
                     throw new InvalidOperationException($"清晰度 {requiredQuality} 当前不可用");
             }
 
+            relatedTask?.ReportStage(DownloadPartStage.Extras);
             //处理封面&&字幕
             if (!myOption.OnlyShowInfo)
             {
@@ -402,7 +423,13 @@ partial class Program
                 }
                 if (!myOption.SkipCover && !myOption.SubOnly && !File.Exists(coverPath) && !myOption.DanmakuOnly && !myOption.CoverOnly)
                 {
-                    await DownloadCoverForMuxAsync(myOption, pic == "" ? p.cover! : pic, coverPath);
+                    if (!string.IsNullOrWhiteSpace(coverUrl))
+                    {
+                        if (covers is null)
+                            await DownloadCoverForMuxAsync(myOption, coverUrl, coverPath);
+                        else
+                            await DownloadCoverCache.SaveAsync(coverPath, coverUrl, myOption.CancellationToken);
+                    }
                 }
 
                 if (!myOption.SkipSubtitle && !myOption.DanmakuOnly && !myOption.CoverOnly)
@@ -466,6 +493,7 @@ partial class Program
             {
                 myOption.CancellationToken.ThrowIfCancellationRequested();
                 Log($"开始合并音视频{(subtitleInfo.Any() ? "和字幕" : "")}...");
+                relatedTask?.ReportStage(DownloadPartStage.Muxing);
                 var muxed = MediaOutput.Write(savePath, staged => BBDownTMuxer.MuxAV(useMp4box, videoPath, audioPath, audioMaterial, staged,
                     desc,
                     vInfo.Title,
@@ -492,7 +520,7 @@ partial class Program
             void CleanUpPageFiles()
             {
                 foreach (var s in subtitleInfo) File.Delete(s.path);
-                if (!myOption.SkipCover && IsLastPageUsingDownloadDirectory(selectedPagesInfo, p))
+                if (!myOption.SkipCover && covers is null)
                     File.Delete(coverPath);
                 DeleteEmptyDownloadDirectory(pageDirectory);
             }
@@ -602,6 +630,7 @@ partial class Program
                         LogWarn($"检测到杜比视界清晰度且您的ffmpeg版本小于5.0,将使用mp4box混流...");
                         useMp4box = true;
                     }
+                    relatedTask?.ReportStage(DownloadPartStage.Video);
                     Log($"开始下载P{p.index}视频...");
                     await DownloadTrackAsync(selectedVideo.baseUrl, videoPath, downloadConfig, video: true,
                         resourceIdentity: GetTrackResumeIdentity(p, apiType, "video", video: selectedVideo));
@@ -609,6 +638,7 @@ partial class Program
 
                 if (selectedAudio != null)
                 {
+                    relatedTask?.ReportStage(DownloadPartStage.Audio);
                     Log($"开始下载P{p.index}音频...");
                     await DownloadTrackAsync(selectedAudio.baseUrl, audioPath, downloadConfig, video: false,
                         resourceIdentity: GetTrackResumeIdentity(p, apiType, "audio", audio: selectedAudio, variant: actualAudioLanguage));
@@ -631,10 +661,11 @@ partial class Program
                         var roleAudio = role.audio.ElementAtOrDefault(aIndex) ?? role.audio.FirstOrDefault();
                         if (roleAudio is null) continue;
                         Log($"开始下载P{p.index}配音[{role.title}]...");
-                        await DownloadTrackAsync(roleAudio.baseUrl, role.path, downloadConfig, video: false,
+                        var rolePath = myOption.TemporaryWorkDir is null ? role.path : WorkArtifact(role.path);
+                        await DownloadTrackAsync(roleAudio.baseUrl, rolePath, downloadConfig, video: false,
                             resourceIdentity: GetTrackResumeIdentity(p, apiType, "role-audio", audio: roleAudio,
                                 variant: (actualAudioLanguage ?? "") + ":" + role.title + ":" + role.personName));
-                        audioMaterial.Add(new AudioMaterial(role));
+                        audioMaterial.Add(new AudioMaterial(role.title, role.personName, rolePath));
                     }
                 }
 
@@ -712,6 +743,7 @@ partial class Program
                     videoPath = WorkArtifact($"{p.DownloadId}/{p.DownloadId}.P{p.index}.{p.cid}.{i.ToString(pad)}.mp4");
                     files.Add(videoPath);
                     Log($"开始下载P{p.index}视频, 片段({(i + 1).ToString(pad)}/{clips.Count})...");
+                    relatedTask?.ReportStage(DownloadPartStage.Video);
                     await DownloadTrackAsync(link, videoPath, downloadConfig, video: true,
                         resourceIdentity: GetTrackResumeIdentity(p, apiType, "progressive-video",
                             video: parsedResult.VideoTracks.FirstOrDefault(), variant: i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
@@ -719,6 +751,7 @@ partial class Program
                 Log($"下载P{p.index}完毕");
                 Log("开始合并分段...");
                 videoPath = WorkArtifact($"{p.DownloadId}/{p.DownloadId}.P{p.index}.{p.cid}.mp4");
+                relatedTask?.ReportStage(DownloadPartStage.Muxing);
                 BBDownTMuxer.MergeFLV(files.ToArray(), videoPath);
                 if (myOption.SkipMux)
                 {
@@ -750,6 +783,7 @@ partial class Program
         {
             LogError(ErrorText.Describe(ex));
             LogWarn($"下载出现异常，{retryDelay.TotalSeconds:0}秒后重新解析此分P并续传...");
+            relatedTask?.ReportStage(DownloadPartStage.Retrying);
             await Task.Delay(retryDelay, myOption.CancellationToken);
             goto downloadPage;
         }
@@ -784,7 +818,7 @@ partial class Program
     private static async Task<DownloadPageOutcome> DownloadCoverOnlyAsync(Page p, MyOption myOption, string? pic,
         Func<string> outputPath, DownloadTask? relatedTask, Action<string> recordSavePath)
     {
-        var coverUrl = string.IsNullOrEmpty(pic) ? p.cover : pic;
+        var coverUrl = SelectCover(p.cover, pic);
         if (string.IsNullOrWhiteSpace(coverUrl))
         {
             LogWarn("当前视频没有可下载的封面");
@@ -808,6 +842,9 @@ partial class Program
 
     internal static string GetCoverExtension(string url)
         => Path.GetExtension(Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.AbsolutePath : url);
+
+    internal static string? SelectCover(string? episodeCover, string? collectionCover)
+        => string.IsNullOrWhiteSpace(episodeCover) ? collectionCover : episodeCover;
 
     private static async Task<bool> DownloadDanmakuAsync(string cid, string savePath, BBDownTDanmakuFormat[] formats,
         MyOption myOption, DownloadTask? relatedTask, Action<string> recordSavePath)

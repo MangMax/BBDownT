@@ -14,8 +14,8 @@ public class BangumiInfoFetcherTests
     {
         var response = Season(
             Episode("10", "1", "First", badge: "预告"),
-            Episode("20", "2", "Second"),
-            Episode("30", "3", ""));
+            Episode("20", "2", "Second", cover: "https://example.test/20.jpg"),
+            Episode("30", "3", "", cover: "https://example.test/30.jpg"));
         var requests = new List<string>();
 
         var result = await Fetch(international, "ep:30", response, requests);
@@ -40,12 +40,14 @@ public class BangumiInfoFetcherTests
                 Assert.Equal("2 Second", page.title);
                 Assert.Equal(123, page.pubTime);
                 Assert.Equal(0, page.dur);
+                Assert.Equal("https://example.test/20.jpg", page.cover);
             },
             page =>
             {
                 Assert.Equal(2, page.index);
                 Assert.Equal("30", page.epid);
                 Assert.Equal("3", page.title);
+                Assert.Equal("https://example.test/30.jpg", page.cover);
             });
     }
 
@@ -231,7 +233,7 @@ public class BangumiInfoFetcherTests
         }
     };
 
-    private static JsonObject Episode(string id, string title, string longTitle, string badge = "")
+    private static JsonObject Episode(string id, string title, string longTitle, string badge = "", string? cover = null)
     {
         var episode = new JsonObject
         {
@@ -241,6 +243,7 @@ public class BangumiInfoFetcherTests
             ["title"] = title,
             ["long_title"] = longTitle,
             ["badge"] = badge,
+            ["cover"] = cover,
             ["pub_time"] = 123,
             ["link"] = $"https://example.test/ep{id}",
             ["international_link"] = $"https://example.test/play/{id}"

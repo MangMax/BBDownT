@@ -59,8 +59,19 @@ internal class MyOption
     internal string? RequiredQuality { get; set; }
     internal bool UseHostCredentials { get; set; }
     internal CancellationToken CancellationToken { get; set; }
+
+    internal MyOption ForDownloadPart(string directory, CancellationToken cancellationToken)
+    {
+        var copy = (MyOption)MemberwiseClone();
+        copy.TemporaryWorkDir = directory;
+        copy.CancellationToken = cancellationToken;
+        return copy;
+    }
     internal OutputOwnership OutputOwnership { get; set; } = OutputOwnership.Default;
+
+    internal string? CoverCacheDirectory { get; set; }
     public string WorkDir { get; set; } = "";
+    internal string? TemporaryWorkDir { get; set; }
     // Server-owned boundary, excluded from JSON and preserved by batch clones.
     internal string? RestrictedOutputRoot { get; set; }
     public string FFmpegPath { get; set; } = "";
