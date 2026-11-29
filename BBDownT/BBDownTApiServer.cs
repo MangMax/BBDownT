@@ -275,6 +275,11 @@ public class BBDownTApiServer
 
         if (serverOptions.AllowCustomOutput)
         {
+            if (req.WorkDir?.Contains('\0') == true)
+            {
+                return "WorkDir不是有效路径";
+            }
+
             if (string.IsNullOrWhiteSpace(req.WorkDir))
             {
                 req.WorkDir = serverOptions.DownloadRoot;
