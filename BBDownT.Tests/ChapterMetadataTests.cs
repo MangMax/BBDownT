@@ -116,6 +116,7 @@ public class ChapterMetadataTests
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
             RedirectStandardError = true
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
