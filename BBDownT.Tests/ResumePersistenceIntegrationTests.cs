@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using Page = BBDownT.Core.Entity.Entity.Page;
 
 namespace BBDownT.Tests;
 
@@ -475,6 +476,83 @@ public class ResumePersistenceIntegrationTests
             expectedResource: new(4, new("\"version\"", null)));
         Assert.Equal(new[] { 0L }, source.Starts);
         Assert.True((await DownloadResumeState.LoadAsync(path + ".resume"))!.Complete);
+    }
+
+    [Fact]
+    public async Task CoverOnly_ReusesIdenticalBytesRepairsLocalDamageAndSeparatesOwners()
+    {
+        using var files = new MediaTestDirectory();
+        var index = files.FilePath("outputs");
+        var path = files.FilePath("title.jpg");
+        var first = new Page(1, "170001", "1", "", "P1", 0, 1);
+        var second = new Page(1, "170002", "2", "", "P1", 0, 1);
+        var alternate = files.FilePath($"title [{second.bvid}].jpg");
+        byte[] original = [1, 2, 3, 4];
+        byte[] changed = [1, 2, 3, 5];
+
+        Assert.Equal(DownloadPageOutcome.ExclusiveArtifact, await Save(first, original, path));
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-2));
+        var stamp = File.GetLastWriteTimeUtc(path);
+        Assert.Equal(DownloadPageOutcome.AlreadyExists, await Save(first, original, path));
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(path));
+        Assert.Equal(DownloadPageOutcome.ExclusiveArtifact, await Save(first, changed, path));
+        Assert.Equal(changed, File.ReadAllBytes(path));
+        Assert.NotEqual(stamp, File.GetLastWriteTimeUtc(path));
+
+        foreach (var damaged in new byte[][] { [], [0, 0, 0, 0] })
+        {
+            File.WriteAllBytes(path, damaged);
+            Assert.Equal(DownloadPageOutcome.ExclusiveArtifact, await Save(first, changed, path));
+            Assert.Equal(changed, File.ReadAllBytes(path));
+        }
+
+        Assert.Equal(DownloadPageOutcome.ExclusiveArtifact, await Save(second, original, alternate));
+        Assert.Equal(DownloadPageOutcome.AlreadyExists, await Save(second, original, alternate));
+        Assert.Equal(changed, File.ReadAllBytes(path));
+        Assert.Equal(original, File.ReadAllBytes(alternate));
+        var persisted = new OutputOwnership(index);
+        Assert.True(persisted.IsOwnedByAnother(path, second));
+        Assert.True(persisted.IsOwnedByAnother(alternate, first));
+
+        async Task<DownloadPageOutcome> Save(Page page, byte[] bytes, string expected)
+        {
+            var ownership = new OutputOwnership(index);
+            using var output = await ownership.ReserveAsync(files.FilePath("title.mp4"), page, false, sidecars: [".jpg"]);
+            using var client = new HttpClient(new Source(bytes));
+            string? recorded = null;
+            var outcome = await Program.DownloadCoverOnlyAsync(page, new MyOption { CoverOnly = true, OutputOwnership = ownership },
+                "https://cdn.test/cover.jpg", () => output.SavePath, null, saved =>
+                {
+                    ownership.Record(saved, page);
+                    recorded = saved;
+                }, client);
+            Assert.Equal(expected, recorded);
+            return outcome;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CoverOnly_InterruptedTransferPreservesPreviousFileAndCleansUp(bool cancel)
+    {
+        using var files = new MediaTestDirectory();
+        var path = files.Write("title.jpg", "previous");
+        var page = new Page(1, "170001", "1", "", "P1", 0, 1);
+        using var cancellation = new CancellationTokenSource();
+        using var client = new HttpClient(new NoValidatorSource([1, 2, 3], _ =>
+        {
+            if (cancel) cancellation.Cancel();
+            else throw new HttpRequestException("missing", null, HttpStatusCode.NotFound);
+        }));
+        var option = new MyOption { CoverOnly = true, CancellationToken = cancellation.Token };
+        var download = Program.DownloadCoverOnlyAsync(page, option, "https://cdn.test/cover.jpg",
+            () => files.FilePath("title.mp4"), null, _ => Assert.Fail("Unexpected publication"), client);
+
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download);
+        else await Assert.ThrowsAsync<HttpRequestException>(() => download);
+        Assert.Equal("previous", File.ReadAllText(path));
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(files.Root)));
     }
 
     [Fact]

@@ -7,7 +7,7 @@ namespace BBDownT;
 
 internal static class MediaOutput
 {
-    internal static bool Write(string destination, Func<string, int> write)
+    internal static bool Write(string destination, Func<string, int> write, bool overwrite = true)
     {
         destination = Path.GetFullPath(destination);
         var directory = Path.GetDirectoryName(destination)!;
@@ -19,13 +19,27 @@ internal static class MediaOutput
             File.Delete(staged);
             if (write(staged) != 0 || !File.Exists(staged) || new FileInfo(staged).Length == 0)
                 return false;
-            File.Move(staged, destination, overwrite: true);
+            // An empty placeholder is not a cache hit. Never replace valid media
+            // that appeared after the download started.
+            if (!overwrite && File.Exists(destination) && new FileInfo(destination).Length == 0)
+                File.Delete(destination);
+            File.Move(staged, destination, overwrite);
             return true;
         }
         finally
         {
             if (File.Exists(staged)) File.Delete(staged);
         }
+    }
+
+    internal static FileStream LockStem(string stem, string? restrictedRoot)
+    {
+        var name = Path.GetFileName(stem);
+        if (OutputPathPolicy.PathComparison == StringComparison.OrdinalIgnoreCase) name = name.ToUpperInvariant();
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..32];
+        var path = Path.Combine(Path.GetDirectoryName(stem)!, $".bbdownt-{hash}.reserve");
+        return new FileStream(OutputPathPolicy.ResolveArtifact(path, restrictedRoot), FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
     }
 
     internal static string StagedPath(string destination)

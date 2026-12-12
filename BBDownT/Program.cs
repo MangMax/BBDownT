@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using static BBDownT.Core.Entity.Entity;
@@ -253,11 +254,11 @@ partial class Program
 
         var plan = PageDownloadPlan.Create(
             vInfo, myOption, selectedPages, SinglePageDefaultSavePath, MultiPageDefaultSavePath);
-        if (relatedTask?.PartReporter is { } reportPart)
+        if (relatedTask?.PartReporter is not null)
             foreach (var page in plan.Pages)
-                reportPart(relatedTask.PartControl?.GetCompletedOutputs(page) is not null
-                    ? new(page.index, page.title, DownloadPartStage.Existing, 1)
-                    : new(page.index, page.title, DownloadPartStage.Waiting));
+                relatedTask.ReportPart(relatedTask.PartControl?.GetCompletedOutputs(page) is not null
+                    ? new(page.index, page.title, DownloadPartStage.Existing, 1) { PageCount = plan.Pages.Count }
+                    : new(page.index, page.title, DownloadPartStage.Waiting) { PageCount = plan.Pages.Count });
         var runner = new PageDownloadRunner(
             CheckAidFromFile, SaveAidToFile,
             (milliseconds, token) => Task.Delay(milliseconds, token), message => Log(message));
@@ -278,7 +279,8 @@ partial class Program
                         : Download(myOption);
                 },
                 vInfo.PagesInfo, myOption.CancellationToken, archiveVariant: GetArchiveVariant(myOption),
-                startPage: relatedTask is null ? null : relatedTask.StartPage, reportPart: relatedTask?.PartReporter);
+                startPage: relatedTask is null ? null : relatedTask.StartPage,
+                reportPart: relatedTask is null ? null : part => relatedTask.ReportPart(part));
         }
         finally
         {
@@ -342,6 +344,7 @@ partial class Program
         var recordedPaths = new HashSet<string>();
         void RecordSavePath(string path)
         {
+            myOption.OutputOwnership.Record(path, p);
             if (recordedPaths.Add(path)) relatedTask?.AddSavePath(path);
         }
         Task<ParsedResult> FetchTracks(string? language, string? quality = null) =>
@@ -392,12 +395,38 @@ partial class Program
             }
             if (myOption.OnlyShowInfo && myOption.SubOnly) return DownloadPageOutcome.InfoOnly;
 
+            string OutputFor(Video? video, Audio? audio) => myOption.Naming?.Resolve(myOption, vInfo, p, video)
+                ?? FormatSavePath(savePathFormat, title, video, audio, p, pagesCount, apiType,
+                    pubTime, myOption.RestrictedOutputRoot, workDir: myOption.WorkDir);
+            var sidecars = new List<string>();
+            if (downloadDanmaku) sidecars.AddRange([".xml", ".ass"]);
+            if (myOption.CoverOnly && SelectCover(p.cover, pic) is { } cover)
+                sidecars.Add(GetCoverExtension(cover));
+            if (myOption.SubOnly)
+                sidecars.AddRange(subtitleInfo.Select(s => Path.GetFileName(s.path).Split('.', 3)[2]));
+
+            Task<OutputOwnership.Reservation> Reserve(string path) => myOption.OutputOwnership.ReserveAsync(
+                path, p, pagesCount > 1, myOption.CancellationToken,
+                myOption.Naming is null ? myOption.RestrictedOutputRoot : myOption.WorkDir,
+                sidecars.ToArray(), requireOwner: myOption.Naming is not null);
+
+            OutputOwnership.Reservation? ReserveLegacy(string path, Video? video, Audio? audio, string? language)
+            {
+                if (myOption.Naming is not null || ShouldUseMuxedOutputCache(myOption, path)) return null;
+                var legacy = FindLegacyOutput(myOption, path, savePathFormat, title, video, audio, p, pagesCount,
+                    apiType, pubTime, language);
+                // Never wait for a second reservation while holding the first.
+                return legacy is null ? null : myOption.OutputOwnership.TryReserve(
+                    legacy, p, myOption.RestrictedOutputRoot, sidecars.ToArray(), out _);
+            }
+
             // International covers are public metadata and do not require a
             // successful, region-authorized media playback request.
             if (myOption.UseIntlApi && myOption.CoverOnly)
-                return await DownloadCoverOnlyAsync(p, myOption, pic,
-                    () => FormatSavePath(savePathFormat, title, null, null, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot, workDir: myOption.WorkDir),
-                    relatedTask, RecordSavePath);
+            {
+                using var output = myOption.OnlyShowInfo ? null : await Reserve(OutputFor(null, null));
+                return await DownloadCoverOnlyAsync(p, myOption, pic, () => output!.SavePath, relatedTask, RecordSavePath);
+            }
 
             // Resolve media before creating download artifacts, so a preview
             // cannot be saved or archived as a completed episode.
@@ -406,7 +435,7 @@ partial class Program
             if (StopPreviewDownload(myOption, parsedResult)) return DownloadPageOutcome.Failed;
             if (parsedResult.IsPreviewOnly) LogWarn("当前接口仅提供试看片段。");
 
-            if (myOption.RequiredQuality is { } requiredQuality)
+            if ((!myOption.SubOnly || myOption.Naming is null) && myOption.RequiredQuality is { } requiredQuality)
             {
                 parsedResult.VideoTracks.RemoveAll(track => track.id != requiredQuality);
                 if (parsedResult.VideoTracks.Count == 0)
@@ -434,6 +463,7 @@ partial class Program
 
                 if (!myOption.SkipSubtitle && !myOption.DanmakuOnly && !myOption.CoverOnly)
                 {
+                    using var subtitles = myOption.SubOnly && subtitleInfo.Count > 0 ? await Reserve(OutputFor(null, null)) : null;
                     foreach (Subtitle s in subtitleInfo)
                     {
                         Log($"下载字幕 {s.lan} => {SubUtil.GetSubtitleCode(s.lan).Item2}...");
@@ -441,16 +471,13 @@ partial class Program
                         await SubUtil.SaveSubtitleAsync(s.url, s.path);
                         if (myOption.SubOnly && File.Exists(s.path) && File.ReadAllText(s.path) != "")
                         {
-                            var _outSubPath = FormatSavePath(savePathFormat, title, null, null, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot, workDir: myOption.WorkDir);
-                            var outputDirectory = Path.GetDirectoryName(_outSubPath);
-                            if (!string.IsNullOrEmpty(outputDirectory))
-                            {
-                                Directory.CreateDirectory(outputDirectory);
-                            }
                             // Source paths use aid.cid.<language>[.<track>].<extension>.
                             var suffix = Path.GetFileName(s.path).Split('.', 3)[2];
-                            _outSubPath = OutputPathPolicy.ResolveArtifact(Path.ChangeExtension(_outSubPath, suffix), myOption.RestrictedOutputRoot);
-                            File.Move(s.path, _outSubPath, true);
+                            var _outSubPath = OutputPathPolicy.ResolveArtifact(Path.ChangeExtension(subtitles!.SavePath, suffix), myOption.RestrictedOutputRoot);
+                            if (myOption.Naming is not null && IsUsableArtifact(_outSubPath))
+                                File.Delete(s.path);
+                            else
+                                File.Move(s.path, _outSubPath, true);
                             RecordSavePath(_outSubPath);
                         }
                     }
@@ -488,13 +515,13 @@ partial class Program
                 RestrictedOutputRoot = myOption.RestrictedOutputRoot,
             };
 
-            bool MuxAndCleanUp(string savePath, string videoPath, string audioPath, List<AudioMaterial> audioMaterial,
+            bool MuxAndCleanUp(OutputOwnership.Reservation output, string videoPath, string audioPath, List<AudioMaterial> audioMaterial,
                 bool useMp4box, bool isHevc)
             {
                 myOption.CancellationToken.ThrowIfCancellationRequested();
                 Log($"开始合并音视频{(subtitleInfo.Any() ? "和字幕" : "")}...");
                 relatedTask?.ReportStage(DownloadPartStage.Muxing);
-                var muxed = MediaOutput.Write(savePath, staged => BBDownTMuxer.MuxAV(useMp4box, videoPath, audioPath, audioMaterial, staged,
+                var muxed = output.WriteMedia(staged => BBDownTMuxer.MuxAV(useMp4box, videoPath, audioPath, audioMaterial, staged,
                     desc,
                     vInfo.Title,
                     p.ownerName ?? "",
@@ -507,7 +534,7 @@ partial class Program
                     LogError("合并失败");
                     return false;
                 }
-                myOption.OutputOwnership.Record(savePath, p);
+                var savePath = output.SavePath;
                 Log("清理临时文件...");
                 Thread.Sleep(200);
                 MediaOutput.DeleteInput(videoPath, savePath);
@@ -588,16 +615,14 @@ partial class Program
                     ?? AudioLanguageSelection.Normalize(parsedResult.DefaultAudioLanguage) ?? requestedAudioLanguage;
 
                 LogDebug("Format Before: " + savePathFormat);
-                savePath = FormatSavePath(savePathFormat, title, selectedVideo, selectedAudio, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot, workDir: myOption.WorkDir);
+                savePath = OutputFor(selectedVideo, selectedAudio);
                 savePath = AudioLanguageSelection.OutputPath(savePath, requestedAudioLanguage, myOption.AudioOnly && !myOption.VideoOnly,
                     myOption.VideoOnly && !myOption.AudioOnly);
-                savePath = OutputPathPolicy.ResolveArtifact(savePath, myOption.RestrictedOutputRoot);
-                savePath = OutputPathPolicy.ResolveArtifact(myOption.OutputOwnership.Resolve(savePath, p, pagesCount > 1), myOption.RestrictedOutputRoot);
+                using var output = await Reserve(savePath);
+                savePath = output.SavePath;
                 LogDebug("Format After: " + savePath);
-
-                var cachedOutput = ShouldUseMuxedOutputCache(myOption, savePath) ? savePath
-                    : FindLegacyOutput(myOption, savePath, savePathFormat, title, selectedVideo, selectedAudio, p, pagesCount,
-                        apiType, pubTime, requestedAudioLanguage);
+                using var legacy = ReserveLegacy(savePath, selectedVideo, selectedAudio, requestedAudioLanguage);
+                var cachedOutput = legacy?.SavePath ?? (ShouldUseMuxedOutputCache(myOption, savePath) ? savePath : null);
                 if (await DownloadExclusiveArtifactsAsync(p, myOption, pic, cachedOutput ?? savePath, downloadDanmaku,
                         downloadDanmakuFormats, relatedTask, RecordSavePath) is { } exclusiveOutcome)
                     return exclusiveOutcome;
@@ -614,6 +639,19 @@ partial class Program
                     relatedTask?.AddSavePath(cachedOutput);
                     CleanUpPageFiles();
                     return DownloadPageOutcome.AlreadyExists;
+                }
+
+                if (relatedTask is not null && (selectedVideo is not null || selectedAudio is not null))
+                {
+                    // Bitrate×duration estimates weight the part progress across
+                    // tracks, so the bar no longer snaps back at the video/audio switch.
+                    var duration = p.dur > 0 ? p.dur : selectedVideo?.dur ?? selectedAudio?.dur ?? 0;
+                    long estimateVideo = 0, estimateAudio = 0;
+                    if (selectedVideo is not null && duration > 0)
+                        estimateVideo = selectedVideo.size > 0 ? (long)selectedVideo.size : (long)duration * selectedVideo.bandwith * 1024 / 8;
+                    if (selectedAudio is not null && duration > 0)
+                        estimateAudio = (long)duration * selectedAudio.bandwith * 1024 / 8;
+                    relatedTask.ReportTrackComposition(estimateVideo, estimateAudio);
                 }
 
                 var useMp4box = myOption.UseMP4box;
@@ -679,7 +717,7 @@ partial class Program
                         [videoPath, audioPath, .. audioMaterial.Select(material => material.path)]);
                     return DownloadPageOutcome.Partial;
                 }
-                if (!MuxAndCleanUp(savePath, videoPath, audioPath, audioMaterial, useMp4box,
+                if (!MuxAndCleanUp(output, videoPath, audioPath, audioMaterial, useMp4box,
                         selectedVideo?.codecs == "HEVC"))
                     return DownloadPageOutcome.Failed;
             }
@@ -719,12 +757,13 @@ partial class Program
                     Console.WriteLine();
                 }
                 if (myOption.OnlyShowInfo) return DownloadPageOutcome.InfoOnly;
-                savePath = FormatSavePath(savePathFormat, title, parsedResult.VideoTracks.FirstOrDefault(), null, p, pagesCount, apiType, pubTime, myOption.RestrictedOutputRoot, workDir: myOption.WorkDir);
+                savePath = OutputFor(parsedResult.VideoTracks.FirstOrDefault(), null);
                 savePath = AudioLanguageSelection.OutputPath(savePath, null, myOption.AudioOnly, myOption.VideoOnly && !myOption.AudioOnly);
-                savePath = OutputPathPolicy.ResolveArtifact(myOption.OutputOwnership.Resolve(savePath, p, pagesCount > 1), myOption.RestrictedOutputRoot);
-                var cachedOutput = ShouldUseMuxedOutputCache(myOption, savePath) ? savePath
-                    : FindLegacyOutput(myOption, savePath, savePathFormat, title, parsedResult.VideoTracks.FirstOrDefault(), null, p,
-                        pagesCount, apiType, pubTime, null);
+                using var output = await Reserve(savePath);
+                savePath = output.SavePath;
+                LogDebug("Format After: " + savePath);
+                using var legacy = ReserveLegacy(savePath, parsedResult.VideoTracks.FirstOrDefault(), null, null);
+                var cachedOutput = legacy?.SavePath ?? (ShouldUseMuxedOutputCache(myOption, savePath) ? savePath : null);
                 if (await DownloadExclusiveArtifactsAsync(p, myOption, pic, cachedOutput ?? savePath, downloadDanmaku,
                         downloadDanmakuFormats, relatedTask, RecordSavePath) is { } exclusiveOutcome)
                     return exclusiveOutcome;
@@ -759,7 +798,7 @@ partial class Program
                     RecordDownloadedStreams(relatedTask, videoPath);
                     return DownloadPageOutcome.Partial;
                 }
-                if (!MuxAndCleanUp(savePath, videoPath, "", audioMaterial, false, false))
+                if (!MuxAndCleanUp(output, videoPath, "", audioMaterial, false, false))
                     return DownloadPageOutcome.Failed;
             }
             else
@@ -815,8 +854,8 @@ partial class Program
         return await DownloadCoverOnlyAsync(p, myOption, pic, () => savePath, relatedTask, recordSavePath);
     }
 
-    private static async Task<DownloadPageOutcome> DownloadCoverOnlyAsync(Page p, MyOption myOption, string? pic,
-        Func<string> outputPath, DownloadTask? relatedTask, Action<string> recordSavePath)
+    internal static async Task<DownloadPageOutcome> DownloadCoverOnlyAsync(Page p, MyOption myOption, string? pic,
+        Func<string> outputPath, DownloadTask? relatedTask, Action<string> recordSavePath, System.Net.Http.HttpClient? client = null)
     {
         var coverUrl = SelectCover(p.cover, pic);
         if (string.IsNullOrWhiteSpace(coverUrl))
@@ -829,15 +868,45 @@ partial class Program
             Log($"封面地址: {coverUrl}");
             return DownloadPageOutcome.InfoOnly;
         }
-        var coverPath = Path.ChangeExtension(outputPath(), GetCoverExtension(coverUrl));
-        await DownloadFileAsync(coverUrl, coverPath, ArtifactDownloadConfig(myOption, relatedTask));
-        if (!IsUsableArtifact(coverPath))
+        var coverPath = OutputPathPolicy.ResolveArtifact(Path.ChangeExtension(outputPath(), GetCoverExtension(coverUrl)),
+            myOption.RestrictedOutputRoot);
+        if (myOption.Naming is not null && IsUsableArtifact(coverPath))
         {
-            LogWarn("封面下载未生成有效文件");
-            return DownloadPageOutcome.Failed;
+            recordSavePath(coverPath);
+            return DownloadPageOutcome.AlreadyExists;
         }
-        recordSavePath(coverPath);
-        return DownloadPageOutcome.ExclusiveArtifact;
+        var staged = OutputPathPolicy.ResolveArtifact(Path.Combine(Path.GetDirectoryName(coverPath)!,
+            $".bbdownt-{Guid.NewGuid():N}.cover"), myOption.RestrictedOutputRoot);
+        try
+        {
+            await DownloadFileAsync(coverUrl, staged, ArtifactDownloadConfig(myOption, relatedTask), client);
+            if (!IsUsableArtifact(staged))
+            {
+                LogWarn("封面下载未生成有效文件");
+                return DownloadPageOutcome.Failed;
+            }
+
+            var unchanged = await CoverMatchesAsync(coverPath, staged, myOption.CancellationToken);
+            myOption.CancellationToken.ThrowIfCancellationRequested();
+            if (!unchanged) File.Move(staged, coverPath, overwrite: true);
+            recordSavePath(coverPath);
+            return unchanged ? DownloadPageOutcome.AlreadyExists : DownloadPageOutcome.ExclusiveArtifact;
+        }
+        finally
+        {
+            if (File.Exists(staged)) File.Delete(staged);
+        }
+    }
+
+    private static async Task<bool> CoverMatchesAsync(string path, string staged, CancellationToken cancellationToken)
+    {
+        var current = new FileInfo(path);
+        if (!current.Exists || current.Length != new FileInfo(staged).Length) return false;
+        using var existing = File.OpenRead(path);
+        using var incoming = File.OpenRead(staged);
+        var digest = await SHA256.HashDataAsync(existing, cancellationToken);
+        var incomingDigest = await SHA256.HashDataAsync(incoming, cancellationToken);
+        return digest.SequenceEqual(incomingDigest);
     }
 
     internal static string GetCoverExtension(string url)
@@ -851,6 +920,29 @@ partial class Program
     {
         var xmlPath = Path.ChangeExtension(savePath, ".xml");
         var assPath = OutputPathPolicy.ResolveArtifact(Path.ChangeExtension(savePath, ".ass"), myOption.RestrictedOutputRoot);
+        if (myOption.Naming is not null)
+        {
+            // Conversion may delete an empty XML or replace ASS. Work on private files
+            // so retrying a partially completed download cannot alter existing extras.
+            var stagedXml = Path.Combine(Path.GetDirectoryName(xmlPath)!, $".bbdownt-{Guid.NewGuid():N}.xml");
+            var stagedAss = Path.ChangeExtension(stagedXml, ".ass");
+            try
+            {
+                if (IsUsableArtifact(xmlPath)) File.Copy(xmlPath, stagedXml);
+                else await DownloadFileAsync($"https://comment.bilibili.com/{cid}.xml", stagedXml, ArtifactDownloadConfig(myOption, relatedTask));
+                return await SaveDanmakuAsync(stagedXml, stagedAss, formats, staged =>
+                {
+                    var destination = staged == stagedXml ? xmlPath : assPath;
+                    if (!IsUsableArtifact(destination)) File.Move(staged, destination, overwrite: true);
+                    recordSavePath(destination);
+                });
+            }
+            finally
+            {
+                File.Delete(stagedXml);
+                File.Delete(stagedAss);
+            }
+        }
         Log("正在下载弹幕Xml文件");
         await DownloadFileAsync($"https://comment.bilibili.com/{cid}.xml", xmlPath, ArtifactDownloadConfig(myOption, relatedTask));
         return await SaveDanmakuAsync(xmlPath, assPath, formats, recordSavePath);
@@ -1014,7 +1106,7 @@ partial class Program
 
     private static string LegacyNamePart(string value) => GetValidFileName(value).Trim().TrimEnd('.').Trim();
 
-    private static string CleanNamePart(string value) => EscapeReservedDeviceName(LegacyNamePart(value));
+    internal static string CleanNamePart(string value) => EscapeReservedDeviceName(LegacyNamePart(value));
 
     private static string EscapeReservedDeviceName(string name)
     {

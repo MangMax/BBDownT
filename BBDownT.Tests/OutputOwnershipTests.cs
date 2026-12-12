@@ -280,9 +280,185 @@ public class OutputOwnershipTests
             InMemoryOwnership(owners).Resolve(original, second, multiPage: true));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BothNamesReservedBeforeEitherWrite_PreserveMediaSidecarsAndOwners(bool separateEngines)
+    {
+        using var files = new MediaTestDirectory();
+        var index = files.FilePath("outputs");
+        var first = new OutputOwnership(index);
+        var second = separateEngines ? new OutputOwnership(index) : first;
+        var a = CreatePage("170001", "1");
+        var b = CreatePage("170002", "2");
+        var path = files.FilePath("title.mp4");
+        var alternative = files.FilePath($"title [{b.bvid}].mp4");
+        var xml = files.FilePath("title.xml");
+        var otherXml = files.FilePath($"title [{b.bvid}].xml");
+
+        using (var one = await first.ReserveAsync(path, a, false, sidecars: [".xml"]))
+        using (var two = await second.ReserveAsync(Path.Combine(files.Root, ".", "title.mp4"), b, false, sidecars: [".xml"]))
+        {
+            Assert.Equal(path, one.SavePath);
+            Assert.Equal(alternative, Path.GetFullPath(two.SavePath));
+            Assert.False(File.Exists(path));
+            Assert.False(File.Exists(alternative));
+            Publish(first, one, a, "first");
+            Publish(second, two, b, "second");
+        }
+
+        var persisted = new OutputOwnership(index);
+        foreach (var (file, expected, owner, other) in new[]
+            { (path, "first", a, b), (alternative, "second", b, a), (xml, "first", a, b), (otherXml, "second", b, a) })
+        {
+            Assert.Equal(expected, File.ReadAllText(file));
+            Assert.False(persisted.IsOwnedByAnother(file, owner));
+            Assert.True(persisted.IsOwnedByAnother(file, other));
+        }
+        Assert.Equal(alternative, persisted.Resolve(path, b, false));
+        Assert.Empty(Directory.GetFiles(files.Root, ".bbdownt-*"));
+
+        static void Publish(OutputOwnership ownership, OutputOwnership.Reservation output, Page page, string data)
+        {
+            var sidecar = Path.ChangeExtension(output.SavePath, ".xml");
+            File.WriteAllText(sidecar, data);
+            ownership.Record(sidecar, page);
+            Assert.True(output.WriteMedia(staged =>
+            {
+                File.WriteAllText(staged, data);
+                return 0;
+            }));
+        }
+    }
+
+    [Fact]
+    public async Task SamePageWaitsForCache_WhileOtherNamesProceedAndWaitersCanCancel()
+    {
+        using var files = new MediaTestDirectory();
+        var ownership = new OutputOwnership(files.FilePath("outputs"));
+        var page = CreatePage("170001", "1");
+        var path = files.FilePath("title.mp4");
+        using var first = await ownership.ReserveAsync(path, page, false);
+        using var cancellation = new CancellationTokenSource();
+        var waiting = ownership.ReserveAsync(path, page, false, cancellation.Token);
+        Assert.False(waiting.IsCompleted);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        using var independent = await ownership.ReserveAsync(files.FilePath("other.mp4"), page, false);
+        var reuse = ownership.ReserveAsync(path, page, false);
+        Assert.False(reuse.IsCompleted);
+        File.WriteAllText(path, "first");
+        ownership.Record(path, page);
+        first.Dispose();
+        using var cached = await reuse.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(path, cached.SavePath);
+        Assert.True(Program.ShouldUseMuxedOutputCache(new MyOption(), cached.SavePath));
+    }
+
+    [Fact]
+    public async Task FailureAndCancellationReleaseTheNameWithoutPublishing()
+    {
+        using var files = new MediaTestDirectory();
+        var index = files.FilePath("outputs");
+        var ownership = new OutputOwnership(index);
+        var path = files.FilePath("title.mp4");
+        var page = CreatePage("170001", "1");
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            using var output = await ownership.ReserveAsync(path, page, false);
+            output.WriteMedia(staged =>
+            {
+                File.WriteAllText(staged, "partial");
+                throw new OperationCanceledException();
+            });
+        });
+        using (var retry = await ownership.ReserveAsync(path, page, false))
+        {
+            Assert.Equal(path, retry.SavePath);
+            Assert.False(retry.WriteMedia(_ => 1));
+        }
+        Assert.Empty(Directory.GetFiles(files.Root));
+        Assert.Equal(path, ownership.Resolve(path, CreatePage("170002", "2"), false));
+    }
+
+    [Fact]
+    public async Task SidecarAloneProtectsTheStemAndLateMediaIsNeverClobbered()
+    {
+        using var files = new MediaTestDirectory();
+        var ownership = new OutputOwnership(files.FilePath("outputs"));
+        var path = files.FilePath("title.mp4");
+        var xml = files.Write("title.xml", "first");
+        ownership.Record(xml, CreatePage("170001", "1"));
+        var b = CreatePage("170002", "2");
+        using var output = await ownership.ReserveAsync(path, b, false, sidecars: [".xml"]);
+        Assert.Equal(files.FilePath($"title [{b.bvid}].mp4"), output.SavePath);
+        Assert.Throws<IOException>(() => output.WriteMedia(staged =>
+        {
+            File.WriteAllText(staged, "second");
+            File.WriteAllText(output.SavePath, "late");
+            return 0;
+        }));
+        Assert.Equal("late", File.ReadAllText(output.SavePath));
+        Assert.Equal("first", File.ReadAllText(xml));
+    }
+
+    [Fact]
+    public async Task ExternalStemLockSkipsBusyNamesAcrossExtensionsAndReleasesCleanly()
+    {
+        using var files = new MediaTestDirectory();
+        var page = CreatePage("170002", "2");
+        var ownership = new OutputOwnership(files.FilePath("outputs"));
+        var path = files.FilePath("title.m4a");
+        using (MediaOutput.LockStem(Path.ChangeExtension(files.FilePath("title.mp4"), null), null))
+        using (var output = await ownership.ReserveAsync(path, page, false))
+        {
+            Assert.Equal(files.FilePath($"title [{page.bvid}].m4a"), output.SavePath);
+        }
+        Assert.Equal(path, ownership.Resolve(path, page, false));
+        Assert.Empty(Directory.GetFiles(files.Root));
+    }
+
+    [Fact]
+    public async Task ConcurrentWritersFromSeparateEnginesCanStageTogetherAndPersistBothOwners()
+    {
+        using var files = new MediaTestDirectory();
+        var index = files.FilePath("outputs");
+        var a = CreatePage("170001", "1");
+        var b = CreatePage("170002", "2");
+        var path = files.FilePath("title.mp4");
+        using var first = await new OutputOwnership(index).ReserveAsync(path, a, false);
+        using var second = await new OutputOwnership(index).ReserveAsync(path, b, false);
+        Assert.Equal(files.FilePath($"title [{b.bvid}].mp4"), second.SavePath);
+        using var staged = new Barrier(2);
+        Task<bool> Publish(OutputOwnership.Reservation output, string data) => Task.Run(() => output.WriteMedia(file =>
+        {
+            File.WriteAllText(file, data);
+            Assert.True(staged.SignalAndWait(TimeSpan.FromSeconds(10)));
+            return 0;
+        }));
+        var writes = await Task.WhenAll(Publish(first, "first"), Publish(second, "second"));
+        Assert.All(writes, Assert.True);
+        var persisted = new OutputOwnership(index);
+        Assert.True(persisted.IsOwnedByAnother(first.SavePath, b));
+        Assert.True(persisted.IsOwnedByAnother(second.SavePath, a));
+        Assert.Equal("first", File.ReadAllText(first.SavePath));
+        Assert.Equal("second", File.ReadAllText(second.SavePath));
+    }
+
     private static OutputOwnership InMemoryOwnership(Dictionary<string, string> owners,
         Func<string, bool>? isUsable = null) =>
         new("unused-index", isUsable ?? (_ => true), path => owners.GetValueOrDefault(Path.GetFullPath(path)));
 
     private static string Owner(Page page) => $"{page.DownloadId}:{page.cid}";
+}
+
+internal static class OutputOwnershipTestExtensions
+{
+    internal static string Resolve(this OutputOwnership ownership, string path, Page page, bool multiPage)
+    {
+        var pending = ownership.ReserveAsync(path, page, multiPage);
+        Assert.True(pending.IsCompleted);
+        using var reservation = pending.GetAwaiter().GetResult();
+        return reservation.SavePath;
+    }
 }

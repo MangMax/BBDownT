@@ -2,11 +2,24 @@
 
 public static class Config
 {
-    //For WEB
-    public static string COOKIE { get; set; } = "";
-    internal static bool COOKIE_IS_INTL { get; set; }
-    //For APP/TV
-    public static string TOKEN { get; set; } = "";
+    private sealed class Credentials
+    {
+        public string Cookie = "";
+        public string Token = "";
+        public bool International;
+    }
+
+    private static readonly Credentials DefaultCredentials = new();
+    private static readonly AsyncLocal<Credentials?> DownloadCredentials = new();
+    private static Credentials Current => DownloadCredentials.Value ?? DefaultCredentials;
+
+    // 宿主并行下载时每个任务独立持有凭据，命令行仍使用原来的进程级配置。
+    internal static void IsolateDownloadCredentials() => DownloadCredentials.Value = new();
+
+    public static string COOKIE { get => Current.Cookie; set => Current.Cookie = value; }
+    internal static bool COOKIE_IS_INTL { get => Current.International; set => Current.International = value; }
+    public static string TOKEN { get => Current.Token; set => Current.Token = value; }
+
     //日志级别
     public static bool DEBUG_LOG { get; set; } = false;
     //BiliPlus Host

@@ -10,6 +10,51 @@ public class ErrorTextTests
 {
     private const string PrivateMessage = "https://name:password@example.test/path?access_token=secret#cookie SESSDATA=secret";
 
+    [Theory]
+    [InlineData(-101, ErrorText.FailureKind.NeedLogin)]
+    [InlineData(-352, ErrorText.FailureKind.RateLimited)]
+    [InlineData(-412, ErrorText.FailureKind.RateLimited)]
+    [InlineData(-404, ErrorText.FailureKind.NotFound)]
+    [InlineData(0, ErrorText.FailureKind.None)]
+    public void Classify_ApiErrors_MapToActionableKinds(int code, ErrorText.FailureKind expected)
+        => Assert.Equal(expected, ErrorText.Classify(new BilibiliApiException("操作失败", code)));
+
+    [Theory]
+    [InlineData("该视频仅限大会员观看", ErrorText.FailureKind.NeedVip)]
+    [InlineData("抱歉，根据版权方要求，您所在的地区无法观看本片", ErrorText.FailureKind.RegionLocked)]
+    [InlineData("视频不存在或已被删除", ErrorText.FailureKind.NotFound)]
+    [InlineData("请先登录", ErrorText.FailureKind.NeedLogin)]
+    public void Classify_ApiMessages_MapToActionableKinds(string message, ErrorText.FailureKind expected)
+        => Assert.Equal(expected, ErrorText.Classify(new BilibiliApiException(message, -999)));
+
+    [Fact]
+    public void Classify_TransportAndDiskFailures()
+    {
+        Assert.Equal(ErrorText.FailureKind.Network,
+            ErrorText.Classify(new HttpRequestException(HttpRequestError.ConnectionError, "connection failed")));
+        Assert.Equal(ErrorText.FailureKind.Network, ErrorText.Classify(new SocketException((int)SocketError.ConnectionReset)));
+        Assert.Equal(ErrorText.FailureKind.Disk, ErrorText.Classify(new IOException("disk full")));
+        Assert.Equal(ErrorText.FailureKind.Disk, ErrorText.Classify(new UnauthorizedAccessException("access denied")));
+        Assert.Equal(ErrorText.FailureKind.NotFound,
+            ErrorText.Classify(new HttpRequestException("missing", null, HttpStatusCode.NotFound)));
+        Assert.Equal(ErrorText.FailureKind.RateLimited,
+            ErrorText.Classify(new HttpRequestException("slow down", null, (HttpStatusCode)412)));
+        Assert.Equal(ErrorText.FailureKind.None,
+            ErrorText.Classify(new HttpRequestException("server error", null, HttpStatusCode.InternalServerError)));
+    }
+
+    [Fact]
+    public void Classify_StaleResource_InterruptedTransfersAreNotDiskFailures()
+    {
+        Assert.Equal(ErrorText.FailureKind.StaleResource,
+            ErrorText.Classify(new InvalidDataException("远端资源版本已变化，请重新解析后重试")));
+        // 续传被打断时链上常伴生读写 IOException，主因仍是资源版本变化，不能误报磁盘故障.
+        Assert.Equal(ErrorText.FailureKind.StaleResource,
+            ErrorText.Classify(new InvalidDataException("远端资源版本已变化，请重新解析后重试",
+                new IOException("无法读取数据"))));
+        Assert.Equal(ErrorText.FailureKind.Disk, ErrorText.Classify(new IOException("disk full")));
+    }
+
     [Fact]
     public void ArgumentErrors_DoNotShowTheParameterName()
     {

@@ -12,9 +12,12 @@ internal static class OutputNameLimit
     private const int MinimumValueBytes = 24;
 
     internal static string Fit(Func<int, string> expand, params string[] cappedValues)
+        => Fit(expand, MaxFileNameBytes, cappedValues);
+
+    internal static string Fit(Func<int, string> expand, int fileLimit, params string[] cappedValues)
     {
         var full = expand(int.MaxValue);
-        if (Fits(full)) return full;
+        if (Fits(full, fileLimit)) return full;
         string? best = null;
         var low = MinimumValueBytes;
         var high = cappedValues.Max(value => Encoding.UTF8.GetByteCount(value)) - 1;
@@ -22,14 +25,14 @@ internal static class OutputNameLimit
         {
             var cap = low + (high - low) / 2;
             var candidate = expand(cap);
-            if (Fits(candidate))
+            if (Fits(candidate, fileLimit))
             {
                 best = candidate;
                 low = cap + 1;
             }
             else high = cap - 1;
         }
-        return best ?? TruncateSegments(expand(MinimumValueBytes));
+        return best ?? TruncateSegments(expand(MinimumValueBytes), fileLimit);
     }
 
     internal static string Shorten(string value, int maxBytes)
@@ -38,12 +41,12 @@ internal static class OutputNameLimit
         return shortened.Length == value.Length ? value : shortened.TrimEnd().TrimEnd('.').TrimEnd();
     }
 
-    internal static bool Fits(string path)
+    internal static bool Fits(string path, int fileLimit = MaxFileNameBytes)
     {
         var segments = path.Split('/');
         for (var i = 0; i < segments.Length; i++)
         {
-            if (Encoding.UTF8.GetByteCount(segments[i]) > Limit(i == segments.Length - 1)) return false;
+            if (Encoding.UTF8.GetByteCount(segments[i]) > (i == segments.Length - 1 ? fileLimit : MaxDirectoryNameBytes)) return false;
         }
         return true;
     }
@@ -62,17 +65,16 @@ internal static class OutputNameLimit
         return value[..end];
     }
 
-    private static int Limit(bool fileName) => fileName ? MaxFileNameBytes : MaxDirectoryNameBytes;
-
-    private static string TruncateSegments(string path)
+    private static string TruncateSegments(string path, int fileLimit)
     {
         var segments = path.Split('/');
         for (var i = 0; i < segments.Length; i++)
         {
             var fileName = i == segments.Length - 1;
-            if (Encoding.UTF8.GetByteCount(segments[i]) <= Limit(fileName)) continue;
+            var limit = fileName ? fileLimit : MaxDirectoryNameBytes;
+            if (Encoding.UTF8.GetByteCount(segments[i]) <= limit) continue;
             var extension = fileName ? Path.GetExtension(segments[i]) : "";
-            var stem = Shorten(segments[i][..^extension.Length], Limit(fileName) - Encoding.UTF8.GetByteCount(extension));
+            var stem = Shorten(segments[i][..^extension.Length], limit - Encoding.UTF8.GetByteCount(extension));
             segments[i] = (stem.Length == 0 ? "_" : stem) + extension;
         }
         return string.Join('/', segments);

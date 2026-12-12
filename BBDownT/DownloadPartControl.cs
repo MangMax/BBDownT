@@ -41,11 +41,58 @@ public sealed class DownloadPartControl(string workspace)
         }
     }
 
-    public void Reset()
+    public void Reset(bool resumeOnly = false)
     {
         lock (gate)
-            foreach (var index in deferred.Where(entry => entry.Value != DownloadPartStage.Removed).Select(entry => entry.Key).ToArray())
+            foreach (var index in deferred.Where(entry => resumeOnly
+                ? entry.Value == DownloadPartStage.Paused
+                : entry.Value != DownloadPartStage.Removed).Select(entry => entry.Key).ToArray())
                 deferred.Remove(index);
+    }
+
+    // The next page may be writing the cache while the UI opens an earlier one.
+    public (string Cid, string Path)? GetCompletedVideo(int index)
+    {
+        string[] paths;
+        string cid;
+        lock (gate)
+        {
+            var matches = completed.Where(entry => entry.Key.Index == index).Take(2).ToArray();
+            if (matches.Length != 1)
+                return null;
+
+            cid = matches[0].Key.Cid;
+            paths = matches[0].Value;
+        }
+
+        var videos = paths.Where(path => Path.IsPathFullyQualified(path)
+            && Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (videos.Length != 1 || string.IsNullOrWhiteSpace(cid))
+            return null;
+
+        var relative = Path.GetRelativePath(workspace, videos[0]);
+        if (!Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            return null;
+
+        return Program.IsUsableArtifact(videos[0]) ? (cid, videos[0]) : null;
+    }
+
+    // Only after the runner has stopped. Cancellation bypasses DownloadAsync's return value.
+    public string[] GetStoppedOutputs(IEnumerable<int> remainingIndices)
+    {
+        var byIndex = completed.ToLookup(entry => entry.Key.Index, entry => entry.Value);
+        var outputs = new List<string>();
+        foreach (var index in remainingIndices)
+        {
+            // A changed playlist can leave more than one CID for the same index.
+            var matches = byIndex[index];
+            if (matches.Count() != 1 || matches.First() is not { Length: > 0 } paths || !paths.All(File.Exists))
+                return [];
+
+            outputs.AddRange(paths);
+        }
+
+        return outputs.ToArray();
     }
 
     internal string[]? GetCompletedOutputs(Page page)
@@ -57,7 +104,7 @@ public sealed class DownloadPartControl(string workspace)
         if (paths.All(File.Exists))
             return paths;
 
-        completed.Remove(key);
+        lock (gate) completed.Remove(key);
         return null;
     }
 
@@ -94,7 +141,7 @@ public sealed class DownloadPartControl(string workspace)
                 var result = await download(option.ForDownloadPart(directory, cancellation.Token));
                 if (result is DownloadPageOutcome.Completed or DownloadPageOutcome.AlreadyExists or DownloadPageOutcome.ExclusiveArtifact
                     && task.SavePaths.Count > start)
-                    completed[(page.index, page.cid)] = task.SavePaths.Skip(start).ToArray();
+                    lock (gate) completed[(page.index, page.cid)] = task.SavePaths.Skip(start).ToArray();
 
                 lock (gate) deferred.Remove(page.index);
                 return result;

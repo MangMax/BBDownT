@@ -6,6 +6,150 @@ namespace BBDownT.Tests;
 public class PageDownloadRunnerTests
 {
     [Fact]
+    public async Task CompletedVideoUsesTheExactIndexEvenWhileAnotherPageRuns()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var control = new DownloadPartControl(Path.Combine(directory.FullName, "scratch"));
+            var task = new DownloadTask("10", "", 0);
+            var video = Path.Combine(directory.FullName, "unrelated.MP4");
+            await File.WriteAllTextAsync(video, "video");
+            await control.RunAsync(Pages(4)[3], new MyOption(), task, _ =>
+            {
+                task.AddSavePath(Path.ChangeExtension(video, "srt"));
+                task.AddSavePath(video);
+                return Task.FromResult(DownloadPageOutcome.AlreadyExists);
+            });
+
+            await control.RunAsync(Pages(1)[0], new MyOption(), task, _ =>
+            {
+                Assert.Null(control.GetCompletedVideo(1));
+                Assert.Equal(("4", video), control.GetCompletedVideo(4));
+                task.AddSavePath(Path.ChangeExtension(video, "m4a"));
+                return Task.FromResult(DownloadPageOutcome.Completed);
+            });
+            Assert.Null(control.GetCompletedVideo(1));
+            File.Delete(video);
+            Assert.Null(control.GetCompletedVideo(4));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CompletedVideoRejectsWorkspaceAndChangedPlaylist()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var scratch = directory.CreateSubdirectory("scratch");
+            var control = new DownloadPartControl(scratch.FullName);
+            var task = new DownloadTask("10", "", 0);
+            foreach (var (cid, folder) in new[] { ("1", scratch), ("2", directory), ("3", directory) })
+            {
+                var path = Path.Combine(folder.FullName, cid + ".mp4");
+                await File.WriteAllTextAsync(path, "video");
+                await control.RunAsync(new Page(1, "10", cid, "", "Page", 1, 0), new MyOption(), task, _ =>
+                {
+                    task.AddSavePath(path);
+                    return Task.FromResult(DownloadPageOutcome.Completed);
+                });
+                Assert.Null(control.GetCompletedVideo(1));
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task StoppedBatchKeepsOnlyRemainingOutputsAndRequiresFilesOnDisk()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var control = new DownloadPartControl(directory.FullName);
+            var task = new DownloadTask("10", "", 0);
+            var video = Path.Combine(directory.FullName, "P1.mp4");
+            var subtitle = Path.Combine(directory.FullName, "P1.srt");
+            await File.WriteAllTextAsync(video, "video");
+            await File.WriteAllTextAsync(subtitle, "subtitle");
+            await control.RunAsync(Pages(4)[0], new MyOption(), task, _ =>
+            {
+                task.AddSavePath(video);
+                task.AddSavePath(subtitle);
+                return Task.FromResult(DownloadPageOutcome.Completed);
+            });
+
+            foreach (var index in new[] { 2, 3, 4 })
+                control.SetState(index, DownloadPartStage.Paused);
+            foreach (var index in new[] { 2, 3, 4 })
+                control.SetState(index, DownloadPartStage.Canceled);
+            foreach (var index in new[] { 2, 3, 4 })
+            {
+                Assert.Empty(control.GetStoppedOutputs([1, index]));
+                control.SetState(index, DownloadPartStage.Removed);
+            }
+
+            Assert.Equal(new[] { video, subtitle }, control.GetStoppedOutputs([1]));
+            File.Delete(video);
+            Assert.Empty(control.GetStoppedOutputs([1]));
+            Assert.Empty(control.GetStoppedOutputs([]));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ResumeRunsOnlyPausedPartAndKeepsCompletedOutputAndCanceledState()
+    {
+        var workspace = Directory.CreateTempSubdirectory();
+        try
+        {
+            var output = Path.Combine(workspace.FullName, "completed.mp4");
+            await File.WriteAllTextAsync(output, "done");
+            var control = new DownloadPartControl(workspace.FullName);
+            var pages = Pages(3);
+            var first = new DownloadTask("10", "", 0);
+            await control.RunAsync(pages[0], new MyOption(), first, _ =>
+            {
+                first.AddSavePath(output);
+                return Task.FromResult(DownloadPageOutcome.Completed);
+            });
+            control.SetState(2, DownloadPartStage.Canceled);
+            control.SetState(3, DownloadPartStage.Paused);
+            control.Reset(resumeOnly: true);
+
+            var stages = new Dictionary<int, DownloadPartStage>();
+            var resumed = new DownloadTask("10", "", 0) { PartReporter = p => stages[p.Index] = p.Stage };
+            var runner = new PageDownloadRunner(_ => false, _ => { }, (_, _) => Task.CompletedTask, _ => { });
+            var started = new List<int>();
+            await runner.RunAsync(pages, false, 0, page => control.RunAsync(page, new MyOption(), resumed, _ =>
+            {
+                started.Add(page.index);
+                return Task.FromResult(DownloadPageOutcome.Completed);
+            }), reportPart: resumed.ReportPart);
+
+            Assert.Equal(3, Assert.Single(started));
+            Assert.Equal(output, Assert.Single(resumed.SavePaths));
+            Assert.Equal(DownloadPartStage.Existing, stages[1]);
+            Assert.Equal(DownloadPartStage.Canceled, stages[2]);
+            Assert.Equal(DownloadPartStage.Completed, stages[3]);
+            Assert.Equal(DownloadPartStage.Canceled, control.GetState(2));
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ResumingRetainsCompletedOutputsWithoutRunningTheirDownloadAgain()
     {
         var path = Path.GetTempFileName();

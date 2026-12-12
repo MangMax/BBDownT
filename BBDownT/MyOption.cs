@@ -56,6 +56,7 @@ internal class MyOption
     public string Cookie { get; set; } = "";
     public string AccessToken { get; set; } = "";
     public string Aria2cArgs { get; set; } = "";
+    internal DownloadNaming? Naming { get; init; }
     internal string? RequiredQuality { get; set; }
     internal bool UseHostCredentials { get; set; }
     internal CancellationToken CancellationToken { get; set; }

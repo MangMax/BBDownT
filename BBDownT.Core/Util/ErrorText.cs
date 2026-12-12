@@ -10,6 +10,68 @@ public static partial class ErrorText
 {
     private const string DataShapeMessage = "接口返回的数据格式与预期不同";
 
+    /// <summary>
+    /// 失败的语义分类，供调用方给出对应的解决引导.
+    /// </summary>
+    public enum FailureKind
+    {
+        None,
+        NeedLogin,
+        NeedVip,
+        RegionLocked,
+        RateLimited,
+        NotFound,
+        Network,
+        Disk,
+        StaleResource,
+    }
+
+    /// <summary>
+    /// 分析异常链，判断失败原因类别；<see cref="FailureKind.None"/> 表示无法归类.
+    /// </summary>
+    public static FailureKind Classify(Exception error)
+    {
+        var causes = Causes(error).ToArray();
+        var api = causes.OfType<BilibiliApiException>().FirstOrDefault();
+        if (api is not null)
+        {
+            if (api.Code is -101 or -400 or 401) return FailureKind.NeedLogin;
+            if (BilibiliApi.IsRateLimited(api.Code)) return FailureKind.RateLimited;
+            if (api.Code is -10403 or 404) return FailureKind.RegionLocked;
+            var message = api.Message;
+            if (message.Contains("地区")) return FailureKind.RegionLocked;
+            if (message.Contains("大会员") || message.Contains("付费") || message.Contains("购买")) return FailureKind.NeedVip;
+            if (message.Contains("登录")) return FailureKind.NeedLogin;
+            if (message.Contains("不存在") || message.Contains("删除") || message.Contains("啥都木有")) return FailureKind.NotFound;
+            if (api.Code == -404) return FailureKind.NotFound;
+            return FailureKind.None;
+        }
+
+        var status = causes.OfType<HttpRequestException>().FirstOrDefault(cause => cause.StatusCode.HasValue)?.StatusCode;
+        if (status is { } code)
+        {
+            return code switch
+            {
+                HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => FailureKind.NeedLogin,
+                HttpStatusCode.NotFound => FailureKind.NotFound,
+                (HttpStatusCode)412 or (HttpStatusCode)429 => FailureKind.RateLimited,
+                _ => FailureKind.None,
+            };
+        }
+
+        if (causes.Any(cause => cause is SocketException or HttpIOException or TimeoutException or AuthenticationException)
+            || causes.OfType<HttpRequestException>().Any())
+        {
+            return FailureKind.Network;
+        }
+
+        if (causes.Any(cause => cause is OperationCanceledException)) return FailureKind.None;
+        // 续传时远端版本变化抛出的 InvalidDataException 语义是「重新解析即可恢复」，
+        // 链上伴生的读写 IOException 只是被打断的传输，不能据此误报磁盘故障.
+        if (causes.Any(cause => cause is InvalidDataException)) return FailureKind.StaleResource;
+        return causes.Any(cause => cause is IOException or UnauthorizedAccessException) ? FailureKind.Disk : FailureKind.None;
+    }
+
     public static string Describe(Exception error)
     {
         if (error is AggregateException aggregate) return Sanitize(aggregate.Message);

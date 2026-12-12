@@ -577,7 +577,16 @@ internal static class BBDownTDownloadUtil
         if (metadata is null || !metadata.Validator.IsUsable) return false;
         var state = await DownloadResumeState.LoadAsync(OutputPathPolicy.ResolveArtifact(path + ".resume", config.RestrictedOutputRoot));
         var sourceObjectHash = GetSourceObjectHash(url, config);
-        if (!(state is { Complete: true } && state.MatchesSource(url, sourceObjectHash)
+        // A re-parse re-signs the CDN URL and can even hand out a different mirror
+        // node, so the URL hash and object hash both drift for unchanged bytes. A
+        // strong validator that still matches the fresh probe already vouches for
+        // the representation, but only once the object identity was pinned. Legacy
+        // records without the object hash still owe a byte-for-byte verification.
+        var equivalentSource = state is not null
+            && (state.MatchesSource(url, sourceObjectHash)
+                || (!string.IsNullOrEmpty(state.SourceObjectHash)
+                    && state.Validator.HasStrongEntityTag && state.Validator.Matches(metadata.Validator)));
+        if (!(state is { Complete: true } && equivalentSource
             && state.MatchesRange(DownloadResumeState.Scope(url, config.ResourceIdentity), 0, null, metadata.TotalLength)
             && state.Validator.Matches(metadata.Validator) && await state.MatchesFileAsync(path))) return false;
         var sourceHash = DownloadResumeState.SourceHash(url);
